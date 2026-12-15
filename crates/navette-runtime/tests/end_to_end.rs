@@ -601,6 +601,33 @@ fn test_teleop_driven_by_the_page_joystick() {
     assert!(meta["session"] == "home-1" && meta["args"]["behaviour"] == "teleop");
 }
 
+/// An embedding program whose chip already computes the orientation passes its own attitude filter through
+/// Options: the runtime must build that one (the factory is called once |g| is known, i.e. once the loop has
+/// read IMU samples) and not default_up_filter.
+#[test]
+fn the_options_up_filter_is_the_one_used() {
+    let world = realtime(None, None);
+    let fake = FakeRobot::new(&world, CameraOptions::default());
+    let cfg = fake_config(None, 0.0);
+    let used = Arc::new(AtomicBool::new(false));
+    let used2 = used.clone();
+    let mut options = Options::new(tmp_dir("e2e-up-filter"));
+    options.up_filter = Some(Arc::new(move |g| {
+        used2.store(true, Ordering::SeqCst);
+        default_up_filter(g)
+    }));
+    let c = Runtime::spawn(fake.robot(), &cfg, options).expect("the runtime");
+    let t_end = Instant::now() + Duration::from_secs(10);
+    while !used.load(Ordering::SeqCst) {
+        assert!(
+            Instant::now() < t_end && !c.finished(),
+            "the filter was never built"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    c.shutdown().expect("the run");
+}
+
 /// A wall 1 m ahead, forward behaviour, and an IMU whose very first sample is zero (a driver's first read)
 /// or NaN. That one sample used to make 'up' NaN for good: the camera height NaN, a scan that sees nothing,
 /// and the collision monitor granting ~0.1 m/s for ever: the robot drove through the wall, no watchdog

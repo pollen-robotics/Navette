@@ -35,7 +35,7 @@ use crate::nav_loop::{self, locked, Joystick, RunArgs, RunError, SharedStatus, S
 use crate::page::{self, PageServer};
 use crate::slam::shadow::{ShadowOptions, SlamShadow};
 use crate::slam::SharedSlam;
-use crate::up::default_up_filter;
+use crate::up::{default_up_filter, MakeFilter, SharedMakeFilter};
 
 /// cli.py `SESSION_RE`: a session name the dataset import can use as is.
 pub fn valid_session(text: &str) -> bool {
@@ -91,6 +91,9 @@ pub struct Options {
     pub page_timeout_s: Option<f64>,
     /// The run's log (cli.py: print with "[  t.tt] " since the start). None: that.
     pub log: Option<Log>,
+    /// The attitude filter, for a robot whose chip already computes its orientation (the embedding program
+    /// passes it; no config key). None: `default_up_filter`.
+    pub up_filter: Option<SharedMakeFilter>,
 }
 
 impl Options {
@@ -113,6 +116,7 @@ impl Options {
             port: None,
             page_timeout_s: None,
             log: None,
+            up_filter: None,
         }
     }
 }
@@ -449,6 +453,11 @@ impl Runtime {
         let cfg = cfg.clone();
         let (stop2, out2, log2) = (stop.clone(), out_dir.clone(), log.clone());
         let keyframes = (options.record == Record::Keyframes).then(KeyframeSelector::default);
+        // nav_loop::run takes a Box; the Options' filter is an Arc so that Options stays Clone
+        let make_up_filter: MakeFilter = match options.up_filter.clone() {
+            Some(f) => Box::new(move |g| f(g)),
+            None => Box::new(default_up_filter),
+        };
         let args = RunArgs {
             behaviour: Some(behaviour),
             forward_v: Some(forward_v),
@@ -476,7 +485,7 @@ impl Runtime {
                     &out2,
                     &stop2,
                     make_navigator,
-                    Box::new(default_up_filter),
+                    make_up_filter,
                     args,
                 );
                 // close_robot (Python: under a 30 s deadline that dumps the stacks and exits the process; not

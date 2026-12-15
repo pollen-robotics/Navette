@@ -3,6 +3,7 @@
 //! `python/navette/runtime/up.py`.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use navette_core::state_estimation::attitude::{UpFilter as CoreUpFilter, UpFilterParams};
 
@@ -33,6 +34,10 @@ impl UpFilter for CoreUpFilter {
 
 /// Makes the filter once |g| is known.
 pub type MakeFilter = Box<dyn Fn(f64) -> Box<dyn UpFilter> + Send>;
+
+/// A [`MakeFilter`] that can be cloned (`Arc`, not `Box`): what an embedding program hands to
+/// `runtime::Options`, which is `Clone`.
+pub type SharedMakeFilter = Arc<dyn Fn(f64) -> Box<dyn UpFilter> + Send + Sync>;
 
 /// `loop.default_up_filter`: the core's UpFilter with g, its other parameters the defaults
 /// (Python: `navette.UpFilter(g=g)`).
