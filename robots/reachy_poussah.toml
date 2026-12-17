@@ -27,6 +27,12 @@ unseen_m = 0.35
 reverse_max = 0.0
 step = 0.02
 n_speeds = 20
+# A bearing filled by an obstacle down to the image bottom has no floor pixel. Where the map explains it (or
+# near_k below dropped its near flag), false puts it on the robot itself: every forward arc is refused. true: at
+# its seen distance. Replay of 9 explorations (one step at a time): 2753 of 10268 driving steps had such a
+# bearing, true gave an arc on 322 of them. Off until tried on the robot with a box in front of a mapped wall: the
+# robot may then come closer to something new standing there.
+no_floor_at_obstacle = false
 
 [perception]
 # Age of a navigator output = capture-to-output latency + up to one step period. Measured on the CM4, explore

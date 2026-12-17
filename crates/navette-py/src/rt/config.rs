@@ -104,7 +104,7 @@ macro_rules! section {
 section!(PyRobotCfg, RobotCfg, "RobotCfg", [name: String, adapter: String]);
 section!(PyFootprint, Footprint, "Footprint", [radius: f64, margin: f64]);
 section!(PySafety, Safety, "Safety", [v_max: f64, decel: f64, base_lag_s: f64, unseen_m: f64,
-    reverse_max: f64, step: f64, n_speeds: i64]);
+    reverse_max: f64, step: f64, n_speeds: i64, no_floor_at_obstacle: bool]);
 section!(PyPerception, Perception, "Perception", [stale_s: f64, imu_max_age_s: f64, up_g_s: f64,
     near_k: i64, near_n: i64, pose_at_capture: bool, map_size_m: f64]);
 section!(PyCameraCfg, CameraCfg, "CameraCfg", [body_z: f64, blind_m: f64]);
@@ -358,6 +358,7 @@ impl PyConfig {
         d.set_item("reverse_max", s.reverse_max)?;
         d.set_item("step", s.step)?;
         d.set_item("n_speeds", s.n_speeds)?;
+        d.set_item("no_floor_at_obstacle", s.no_floor_at_obstacle)?;
         Ok(d)
     }
 

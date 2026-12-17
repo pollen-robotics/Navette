@@ -16,6 +16,9 @@
 //!         observed (`near_known`): the map's obstacles (`extra_points`) cover that segment, so the sector
 //!         keeps its visible distance. Without this, a door frame at the image-bottom corner stopped every
 //!         straight drive; Nav2 also relies on its costmap's memory there.
+//!       - an obstacle filling its whole sector leaves no floor pixel: the scan's floor end, and so free(), is 0,
+//!         and the point lands on the robot's centre, which refuses every arc. With `no_floor_at_obstacle` such a
+//!         sector is at its obstacle distance (off by default: the prototype's rule).
 //!
 //!     The camera's blind zone just in front of the robot (below the image) is otherwise taken as free: it
 //!     was in view a moment before when driving forward. After turning in place it was not: the occupancy
@@ -62,6 +65,9 @@ pub struct SafetyParams {
     pub step: f64,
     /// Number of candidate speeds between the request and 0.
     pub n_speeds: usize,
+    /// A seen sector without any floor pixel (the obstacle fills it) is at its obstacle distance, not at 0: see
+    /// [`boundary_points`]. False: the prototype's rule.
+    pub no_floor_at_obstacle: bool,
 }
 
 impl Default for SafetyParams {
@@ -76,6 +82,7 @@ impl Default for SafetyParams {
             reverse_max: 0.0,
             step: 0.02,
             n_speeds: 20,
+            no_floor_at_obstacle: false,
         }
     }
 }
@@ -119,17 +126,24 @@ pub fn stopping_distance(v: f64, p: &SafetyParams) -> f64 {
 /// they are; e.g. a chair leg 0.2 m away when the image bottom is at 0.44 m). None = at the closest visible
 /// point (optimistic); the collision monitor and the heading choice put them at the clearance radius.
 /// `near_mask`: per sector, only these near sectors get `near_m` (None = all).
+/// `no_floor_at_obstacle`: a seen sector with no floor pixel (`Scan::floor` = 0) has free() = 0, a point on the
+/// robot itself; true puts it at the sector's obstacle distance. It matters where `near_m` does not apply: near
+/// sectors the map explains, and those whose near flag the persistence filter dropped.
 /// A seen sector whose free distance is NaN gives a NaN point, which the arc checks ignore.
 pub fn boundary_points(
     scan: &Scan,
     unseen_m: f64,
     near_m: Option<f64>,
     near_mask: Option<&[bool]>,
+    no_floor_at_obstacle: bool,
 ) -> Vec<Point2> {
     let free = scan.free(); // NaN in unseen sectors, replaced below
     (0..scan.len())
         .map(|k| {
             let mut d = if scan.seen[k] { free[k] } else { unseen_m };
+            if no_floor_at_obstacle && scan.seen[k] && scan.floor[k] == 0.0 && scan.obstacle[k].is_finite() {
+                d = scan.obstacle[k];
+            }
             if let Some(near_m) = near_m {
                 if scan.seen[k] && scan.near[k] && near_mask.is_none_or(|m| m[k]) {
                     d = near_m;
@@ -267,7 +281,13 @@ pub fn safe_command(
     }
     let clear = p.clearance();
     let not_known: Option<Vec<bool>> = near_known.map(|k| k.iter().map(|&k| !k).collect());
-    let boundary = boundary_points(scan, p.unseen_m, Some(clear), not_known.as_deref());
+    let boundary = boundary_points(
+        scan,
+        p.unseen_m,
+        Some(clear),
+        not_known.as_deref(),
+        p.no_floor_at_obstacle,
+    );
     let s_max = p.lookahead();
     let extra = extra_points.unwrap_or(&[]);
     let mut pts = Points::with_capacity(boundary.len() + extra.len());
@@ -430,16 +450,16 @@ mod tests {
     fn boundary_points_follow_the_scan() {
         let sc = all_near(&scan(|b| if b.abs() < 6.0 { 0.45 } else { 2.5 }, 38.0));
         let range = |pts: &[Point2], k: usize| pts[k][0].hypot(pts[k][1]);
-        let plain = boundary_points(&sc, 0.35, None, None);
+        let plain = boundary_points(&sc, 0.35, None, None, false);
         assert!((range(&plain, 0) - 0.35).abs() < 1e-12); // behind: unseen
         assert!((range(&plain, 90) - 0.45).abs() < 1e-12); // ahead: the obstacle
         assert!((range(&plain, 100) - 2.5).abs() < 1e-12); // 21 deg left: floor to max range
         assert!(plain[100][1] > 0.0 && plain[80][1] < 0.0); // + bearing = left
-        let near = boundary_points(&sc, 0.35, Some(0.18), None);
+        let near = boundary_points(&sc, 0.35, Some(0.18), None, false);
         assert!((range(&near, 90) - 0.18).abs() < 1e-12 && (range(&near, 100) - 2.5).abs() < 1e-12);
         let mut mask = vec![true; 180];
         mask[90] = false;
-        let masked = boundary_points(&sc, 0.35, Some(0.18), Some(&mask));
+        let masked = boundary_points(&sc, 0.35, Some(0.18), Some(&mask), false);
         assert!((range(&masked, 90) - 0.45).abs() < 1e-12 && (range(&masked, 89) - 0.18).abs() < 1e-12);
     }
 
@@ -494,6 +514,58 @@ mod tests {
             0.0
         );
         assert_eq!(safe_command(0.3, 0.0, &sc, &p, Some(&extra), None).0, 0.0);
+    }
+
+    #[test]
+    fn a_sector_without_floor_is_at_its_obstacle_not_on_the_robot() {
+        // an obstacle filling the sectors 20 to 38 deg on the left down to the image bottom: no floor pixel there
+        let mut sc = all_near(&scan(|b| if b > 20.0 { 0.45 } else { 2.5 }, 38.0));
+        for k in 0..sc.len() {
+            if sc.near[k] {
+                sc.floor[k] = 0.0;
+            }
+        }
+        let k = 105; // 31 deg
+        let range = |pts: &[Point2]| pts[k][0].hypot(pts[k][1]);
+        let none = vec![false; 180];
+        assert_eq!(
+            range(&boundary_points(&sc, 0.35, Some(0.18), Some(&none), false)),
+            0.0
+        );
+        assert!((range(&boundary_points(&sc, 0.35, Some(0.18), Some(&none), true)) - 0.45).abs() < 1e-12);
+        // near_m still wins where it applies
+        assert!((range(&boundary_points(&sc, 0.35, Some(0.18), None, true)) - 0.18).abs() < 1e-12);
+
+        let (off, known) = (SafetyParams::default(), vec![true; 180]);
+        let on = SafetyParams {
+            no_floor_at_obstacle: true,
+            ..off
+        };
+        let v = |sc: &Scan, p: &SafetyParams, extra: Option<&[Point2]>, known: &[bool]| {
+            safe_command(0.3, 0.0, sc, p, extra, Some(known)).0
+        };
+        // explained by the map: past the obstacle at its distance, instead of no arc at all
+        assert_eq!(
+            (v(&sc, &off, None, &known), v(&sc, &on, None, &known)),
+            (0.0, 0.3)
+        );
+        // the map's own obstacle nearer than the visible one still stops, and so does an unexplained sector
+        assert_eq!(v(&sc, &on, Some(&[[0.15, 0.0]]), &known), 0.0);
+        assert_eq!(v(&sc, &on, None, &none), 0.0);
+        // near flag dropped by the persistence filter: at its seen distance too
+        let mut dropped = sc.clone();
+        dropped.near = vec![false; 180];
+        assert_eq!(
+            (v(&dropped, &off, None, &none), v(&dropped, &on, None, &none)),
+            (0.0, 0.3)
+        );
+        // straight into it: slowed for its distance
+        let mut wall = all_near(&scan(|_| 0.3, 38.0));
+        wall.floor = vec![0.0; 180];
+        assert!(v(&wall, &on, None, &known) < 0.3);
+        // an obstacle inside the clearance is still refused
+        wall.obstacle = wall.obstacle.iter().map(|_| 0.1).collect();
+        assert_eq!(v(&wall, &on, None, &known), 0.0);
     }
 
     #[test]

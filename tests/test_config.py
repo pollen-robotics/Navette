@@ -20,7 +20,7 @@ def test_reachy_poussah_values():
     assert (cfg.safety.decel, cfg.safety.base_lag_s, cfg.perception.stale_s) == (0.64, 0.63, 0.9)
     assert cfg.safety_params() == {"radius": 0.13, "margin": 0.05, "v_max": 0.4, "decel": 0.64,
                                    "latency": pytest.approx(0.9 + 0.63), "unseen_m": 0.35, "reverse_max": 0.0,
-                                   "step": 0.02, "n_speeds": 20}
+                                   "step": 0.02, "n_speeds": 20, "no_floor_at_obstacle": False}
     assert (cfg.controller.v_max, cfg.controller.w_max, cfg.controller.cmd_hz) == (0.15, 0.5, 20.0)
     assert cfg.controller.start_timeout_s == 10.0 and cfg.perception.imu_max_age_s == 0.1
     assert (cfg.page.port, cfg.page.timeout_s, cfg.page.preview_s) == (8090, 2.0, 2.0)
