@@ -95,6 +95,23 @@ def test_navigator_flags_a_blind_stop_and_a_glance_frame_clears_it():
     assert out.v == 0.15 and not out.blind_stop
 
 
+def test_an_obstacle_filling_its_bearing_is_at_its_distance_with_no_floor_at_obstacle():
+    """As FreeSpace reports it: no floor pixel in those sectors, floor = 0. With the option the first stop is
+    flagged blind_stop, and the glance frame clears it as above; without it, neither (the prototype's rule)."""
+    filled = side_near_scan()
+    filled.floor[filled.near] = 0.0
+    down = approach_scan_with(DOOR, (0.0, 0.0, 0.0))
+    down.floor[down.seen & ~np.isfinite(down.obstacle)] = 0.6
+    down.closest[down.seen] = 0.15
+    for on, v in ((True, 0.15), (False, 0.0)):
+        nav = Navigator(SafetyParams(no_floor_at_obstacle=on), behaviour="forward", odometry=True, resume_n=1)
+        out = nav.step(0.0, 0.1, (0.0, 0.0, 0.0), filled, 0.37, 0.0, 0.0, 0.0, 0.0)
+        assert out.v == 0.0 and out.blind_stop == on
+        nav.observe(0.5, (0.0, 0.0, 0.0), down, 0.33)
+        out = nav.step(1.0, 0.1, (0.0, 0.0, 0.0), filled, 0.37, 0.0, 0.0, 0.0, 0.0)
+        assert out.v == v and not out.blind_stop
+
+
 def test_a_stop_by_a_seen_obstacle_is_not_a_blind_stop():
     """An obstacle read right at the robot (not `near`: its distance is known) stops it: no blind_stop. Nor
     without odometry, where there is no map to ask."""

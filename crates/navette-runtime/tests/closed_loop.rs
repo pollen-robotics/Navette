@@ -98,6 +98,7 @@ fn setup(g: &Golden) -> (Navigator, Sim) {
         reverse_max: s[6],
         step: s[7],
         n_speeds: g.n_speeds,
+        ..Default::default()
     };
     let nav = Navigator::new(NavigatorParams {
         safety,

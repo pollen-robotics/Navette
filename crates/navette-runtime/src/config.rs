@@ -47,6 +47,9 @@ pub struct Safety {
     pub reverse_max: f64,
     pub step: f64,
     pub n_speeds: i64,
+    /// A bearing filled by an obstacle (no floor pixel) counts at the obstacle's distance; false: at 0, which
+    /// refuses every arc (the core default).
+    pub no_floor_at_obstacle: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -259,6 +262,7 @@ impl Config {
             reverse_max: s.reverse_max,
             step: s.step,
             n_speeds: s.n_speeds as usize,
+            no_floor_at_obstacle: s.no_floor_at_obstacle,
         }
     }
 
@@ -325,6 +329,7 @@ const SECTIONS: [(&str, &[(&str, Kind)]); 11] = [
             ("reverse_max", Float),
             ("step", Float),
             ("n_speeds", Int),
+            ("no_floor_at_obstacle", Bool),
         ],
     ),
     (
@@ -829,6 +834,7 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
             reverse_max: f(safety, "reverse_max"),
             step: f(safety, "step"),
             n_speeds: i(safety, "n_speeds"),
+            no_floor_at_obstacle: b(safety, "no_floor_at_obstacle"),
         },
         perception: Perception {
             stale_s: f(perception, "stale_s"),

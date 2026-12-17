@@ -362,7 +362,13 @@ impl ArcController {
             .filter(|_| p.near_known)
             .map(|k| k.iter().map(|&k| !k).collect());
         let mut pts = scan.map_or_else(Vec::new, |sc| {
-            boundary_points(sc, s.unseen_m, Some(s.clearance()), not_known.as_deref())
+            boundary_points(
+                sc,
+                s.unseen_m,
+                Some(s.clearance()),
+                not_known.as_deref(),
+                s.no_floor_at_obstacle,
+            )
         });
         pts.extend(grid.obstacle_points(pose, MAP_RANGE_M));
         let cand: Vec<(f64, f64)> = p
@@ -637,6 +643,43 @@ mod tests {
         // ... and an arc once the map explains those sectors (they keep their visible 0.4 m)
         let (v, _) = run(true, Some(&all));
         assert!(v > 0.0);
+    }
+
+    #[test]
+    fn explained_sector_without_floor_leaves_the_arcs_away_from_it() {
+        // the same wall, filling its sectors: no floor pixel there
+        let mut sc = scan(|b| if b > 10.0 { 0.4 } else { f64::INFINITY }, 38.0, 0.4);
+        sc.near = sc.bearing_deg.iter().map(|&b| b > 10.0 && b < 38.0).collect();
+        for k in 0..sc.len() {
+            if sc.near[k] {
+                sc.floor[k] = 0.0;
+            }
+        }
+        let grid = OccupancyGrid::new(OccupancyGridParams::default()).unwrap();
+        let all = vec![true; 180];
+        let run = |no_floor_at_obstacle: bool| {
+            let params = ExploreParams {
+                near_known: true,
+                ..Default::default()
+            };
+            let safety = SafetyParams {
+                no_floor_at_obstacle,
+                ..Default::default()
+            };
+            let mut c = ArcController::new(params, safety).unwrap();
+            c.step(
+                &mut FixedGoal(0.0),
+                0.0,
+                HERE,
+                Some(&sc),
+                &grid,
+                0.3,
+                0.0,
+                Some(&all),
+            )
+        };
+        assert_eq!(run(false), (0.0, 0.0));
+        assert!(run(true).0 > 0.0);
     }
 
     /// Goal headings (deg) given one per step, the last one repeated.

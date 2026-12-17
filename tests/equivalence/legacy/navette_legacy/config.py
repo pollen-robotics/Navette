@@ -38,6 +38,7 @@ class Safety:
     reverse_max: float  # m/s, allowed reverse speed (the camera does not look back)
     step: float         # m, arc sampling
     n_speeds: int       # candidate speeds between 0 and the request
+    no_floor_at_obstacle: bool  # (added with the core's option: this copy reads the same robots/*.toml)
 
 
 @dataclass(frozen=True)
@@ -175,7 +176,8 @@ class Config:
         s = self.safety
         return {"radius": self.footprint.radius, "margin": self.footprint.margin, "v_max": s.v_max,
                 "decel": s.decel, "latency": self.perception.stale_s + s.base_lag_s, "unseen_m": s.unseen_m,
-                "reverse_max": s.reverse_max, "step": s.step, "n_speeds": s.n_speeds}
+                "reverse_max": s.reverse_max, "step": s.step, "n_speeds": s.n_speeds,
+                "no_floor_at_obstacle": s.no_floor_at_obstacle}
 
     def replace(self, section, **values):
         """A copy with some values of one section changed (command line overrides)."""
