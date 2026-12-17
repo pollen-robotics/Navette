@@ -1,5 +1,5 @@
 #!/bin/sh
-# Navette on Reachy Mini + Poussah: explore, with the SLAM shadow (map + relocalisation in the saved home map).
+# Navette on Reachy Mini + hoverboard base: explore, with the SLAM shadow (map + relocalisation in the saved home map).
 #
 #   ~/navette/run_nav.sh            # home map "home"
 #   ~/navette/run_nav.sh my_home    # another home map (a new name starts a new map)

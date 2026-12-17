@@ -1,4 +1,5 @@
-# Reachy Mini on the Poussah self-balancing base.
+# Reachy Mini on its self-balancing hoverboard base. ("poussah": the development base, where most values below were
+# measured; [safety] decel, base_lag_s and [camera] body_z are still to be measured again on the product base.)
 # Lengths in m, times in s, speeds in m/s and rad/s. Every key is required (navette/config.py).
 
 [robot]
@@ -228,8 +229,8 @@ nav_pitch_deg = 15.0     # head pitch (down) while navigating
 # ~0.24 / ~0.20 m at 25 / 30, estimated) but rolls toward what it checks: needs that room kept first.
 glance_pitch_deg = 0.0
 daemon_python = "/venvs/mini_daemon/bin/python"  # runs the 400 Hz IMU reader (needs smbus3)
-base_link = "ble"        # "ble" or "usb"
-ble_name = "rmini_wheels"
+base_link = "ble"        # "ble"; "usb" on the development base only (docs/INSTALL.md, section 0)
+ble_name = "rmini_wheels"  # start of the base's Bluetooth name (the strongest wins): several bases around = full name
 usb_port = "/dev/ttyACM0"
 nav_rate_hz = 50         # the base's telemetry rate
 # Base settings sent before each stand-up, while it sits (RAM only: lost at reboot). Empty: since firmware

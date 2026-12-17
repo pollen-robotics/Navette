@@ -1,6 +1,6 @@
 # Bringing Navette to another robot (guide for agents and people)
 
-Two cases: **another unit of a supported robot** (a second Reachy Mini on a Poussah base: a config, a few
+Two cases: **another unit of a supported robot** (a second Reachy Mini on a hoverboard base: a config, a few
 measurements) and **a new kind of robot** (an adapter, a config, conformance, then the same measurements). The
 safety rules of `CLAUDE.md` hold throughout: every step that moves the robot needs a human "go", and the first
 drives happen with the robot in an open space, a human next to it.
@@ -21,16 +21,16 @@ odometry. The contract is `python/navette/interfaces.py` (read it whole: frames,
 The runtime, the navigator and the SLAM never import a robot SDK. `navette.testing.fakes` is a complete fake robot
 that passes the contract: the reference to copy from.
 
-## Another unit of a supported robot (Reachy Mini + Poussah)
+## Another unit of a supported robot (Reachy Mini + hoverboard base)
 
 Copy `robots/reachy_poussah.toml` and change, with a measurement behind each value:
 
 | What | Key | How |
 |---|---|---|
-| Which base to talk to | `[adapter] ble_name` / `base_link` / `usb_port` | the base's `[hello] name=` (a prefix: the strongest base whose name starts with it) |
+| Which base to talk to | `[adapter] ble_name` | the base's `[hello] name=` (a prefix: the strongest base whose name starts with it) |
 | Seat height | `[camera] body_z` | 0.177 m + the seat height (reference: 4 cm); every camera distance scales with it |
 | Camera calibration | `[adapter] calib`, `r_cam_imu`, `handeye` | the reference unit's files fit a unit of the same hardware closely enough to start |
-| Base firmware | (INSTALL.md) | the `hoverboard-nav` firmware, calibrated (`[hello] setup=7`) |
+| Base firmware | (INSTALL.md, section 0) | a firmware with the navigation link, calibrated (`[hello] setup=7`) |
 | Maps | `run_nav.sh <home>` | one map per home **and per robot**: a map is not shared between robots yet |
 
 Then the checks of `docs/INSTALL.md` (import, config load) and a first run in a known place with `--dry-run`
@@ -69,7 +69,7 @@ measurement and the date:
 - `[explore] spin_w_min`, `spin_accel` (the slowest turn the base still follows), `look360_m`;
 - odometry: heading from a gyro if the base has one (wheel-only heading drifts ~30 deg per 2 m on a balancing
   base); check a 360 deg turn in place against the camera before trusting it;
-- a balancing base sways and pitches: `PitchCheck` / `StuckCheck` thresholds (runtime) were set on the Poussah
+- a balancing base sways and pitches: `PitchCheck` / `StuckCheck` thresholds (runtime) were set on the Poussah (development base)
   and may need the same measurement on another base.
 
 ## Changing shared code for a new robot

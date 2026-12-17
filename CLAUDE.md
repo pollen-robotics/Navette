@@ -5,7 +5,7 @@ runtime and its SLAM (`crates/navette-runtime`, pure-Rust image functions in `cr
 bindings of all three (`crates/navette-py`, module `navette._core`, runtime `navette._core._rt`, SLAM
 `navette._core._slam`). The Python package (`python/navette`) re-exports the bindings and holds the robot
 adapters, the command line, the phone page (FastAPI) and the CLI tools' glue. First robot:
-Reachy Mini on the Poussah self-balancing base. Start with `README.md`, then `docs/PLAN.md` (design, decisions,
+Reachy Mini on its self-balancing hoverboard base (code names say `poussah`, the development base). Start with `README.md`, then `docs/PLAN.md` (design, decisions,
 deliberate behaviour choices) and `docs/INSTALL.md` (laptop, robot, running, troubleshooting).
 
 ## Safety rules (a real robot drives on this code, in homes)
@@ -23,7 +23,7 @@ deliberate behaviour choices) and `docs/INSTALL.md` (laptop, robot, running, tro
 
 ```bash
 uv sync                                   # builds the extension (rebuilds when Rust sources change)
-uv run pytest -q tests                    # ~1.5 min, no hardware; must stay green
+uv run pytest -q tests                    # ~6 min, no hardware; must stay green
 cargo test --release --workspace --exclude navette-py   # core, runtime, SLAM, vision tests
 cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --check
 uv tool run --with ziglang maturin build --release --target aarch64-unknown-linux-gnu --zig \
@@ -48,6 +48,6 @@ uv tool run --with ziglang maturin build --release --target aarch64-unknown-linu
 ## Robots
 
 - **Deploying** to a robot that already runs Navette (update, launch / stop, runs, maps, roll back):
-  `docs/DEPLOY.md`. Its helper scripts for the Reachy Mini + Poussah are in `tools/reachy_poussah/`.
+  `docs/DEPLOY.md`. Its helper scripts for the Reachy Mini + hoverboard base are in `tools/reachy_poussah/`.
 - **Another robot** (a second unit, or a new kind): `docs/NEW_ROBOT.md`.
 - Never push: report "ready to push" with what was checked; the human pushes.
