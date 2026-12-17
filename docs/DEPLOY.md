@@ -2,7 +2,7 @@
 
 `docs/INSTALL.md` is the first install of a robot. This file is the routine afterwards: update a robot that already
 runs Navette, launch and stop it, collect its runs, manage its maps, roll back. Commands assume the reference
-setup (Reachy Mini Wireless on the Poussah base, user `pollen`, everything under `~/navette/`); replace
+setup (Reachy Mini Wireless on the hoverboard base, user `pollen`, everything under `~/navette/`); replace
 `<robot>` by its address (`reachy-mini.local`, or its IP: Android and some networks do not resolve `.local`).
 
 ## Rules
@@ -109,8 +109,9 @@ no file. A run folder holds `steps.csv` (one row per navigation step), `base.jso
 Copy `backup/<commit>/navette` back over `pylib/navette` (or reinstall the previous wheel from `wheel/`), the
 config from the same backup, the map from its `.before-*` copy. Then step 5.
 
-## The base (Poussah)
+## The base
 
 `~/navette/base.sh check` prints its state (tilt on the back rest ~14 deg); `base.sh restart` reboots it over
-Bluetooth (sitting only, Navette stopped; a go: the base reboots). `base_status.py <toml> [ps|pg|pG]` prints its
+Bluetooth (sitting only, Navette stopped; a go: the base reboots; only a base that was given a number: otherwise
+switch it off and on). `base_status.py <toml> [ps|pg|pG]` prints its
 board and charger status. Its firmware is a separate repository (`docs/INSTALL.md`): flashing is a human's call.

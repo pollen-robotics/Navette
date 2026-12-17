@@ -40,6 +40,7 @@ def fake_config(stale_s=None, page_timeout_s=0.0):
     cfg = config.load(ROBOT_TOML)
     cfg = cfg.replace("camera", body_z=0.35)  # the fake camera's height
     cfg = cfg.replace("page", timeout_s=page_timeout_s)
+    cfg = cfg.replace("controller", min_free_gb=0.0)  # whatever this machine's disk
     cfg = cfg.replace("perception", up_g_s=0.2)
     return cfg if stale_s is None else cfg.replace("perception", stale_s=stale_s)
 

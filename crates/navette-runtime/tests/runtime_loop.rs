@@ -557,6 +557,8 @@ struct Opts {
     stop_m: f64,
     /// Python: monkeypatch.setattr(loop, "IDLE_SAVE_S", ...)
     idle_save_s: f64,
+    /// RunArgs::disk_free_gb, read every 0.1 s (None: the real disk and period)
+    disk_free: Option<nav_loop::DiskFree>,
     /// Python: monkeypatch.setattr(FakeRobot, "__init__", ...): changes the fake robot before the loop starts
     patch: Option<Patch>,
 }
@@ -571,6 +573,7 @@ impl Default for Opts {
             v: 0.1,
             stop_m: 0.6,
             idle_save_s: nav_loop::IDLE_SAVE_S,
+            disk_free: None,
             patch: None,
         }
     }
@@ -617,19 +620,23 @@ impl Run {
         );
         let cfg = o.cfg.unwrap_or_else(fake_config);
         let (v, stop_m, dry_run, idle_save_s) = (o.v, o.stop_m, o.dry_run, o.idle_save_s);
+        let disk_free = o.disk_free;
         let thread = thread::spawn(move || {
             let make_navigator = Box::new(move |odometry: bool, _behaviour: &str| {
                 let nav = FakeNavigator::new(odometry, v, stop_m);
                 navs2.lock().unwrap().push(nav.record.clone());
                 Box::new(nav) as Box<dyn Nav>
             });
-            let args = RunArgs {
+            let mut args = RunArgs {
                 dry_run,
                 on_controller: Some(Box::new(move |c| *ctrl2.lock().unwrap() = Some(c))),
                 log: Arc::new(move |m: &str| logs2.lock().unwrap().push(m.to_owned())),
                 idle_save_s,
                 ..Default::default()
             };
+            if let Some(d) = disk_free {
+                (args.disk_free_gb, args.disk_check_s) = (d, 0.1);
+            }
             nav_loop::run(
                 &mut robot,
                 &cfg,
@@ -711,6 +718,15 @@ impl Run {
             );
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// Wait for the loop to end by itself (nothing sets the stop flag).
+    fn ends_alone(&self, timeout_s: f64) {
+        let t_end = Instant::now() + Duration::from_secs_f64(timeout_s);
+        while self.alive() && Instant::now() < t_end {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!self.alive(), "still running: {:?}", self.logs());
     }
 
     /// Stop the loop (joined within 8 s); steps.csv (header, rows), commands.csv, meta.json.
@@ -914,6 +930,71 @@ fn test_loop_pauses_frame_saving_after_a_long_idle_and_resumes_at_start() {
             "frames: saved again (was idle > 0.3 s)"
         ]
     );
+}
+
+/// [controller] idle_exit_s: a run left IDLE ends by itself (its logs grow even IDLE); a drive resets it.
+#[test]
+fn test_loop_ends_after_idle_exit_s_idle_and_not_while_driving() {
+    let world = FakeWorld::realtime(Some(50.0), None, (0.0, 0.0, 0.0));
+    let mut cfg = fake_config();
+    cfg.controller.idle_exit_s = 0.6;
+    let r = Run::new(
+        &tmp_dir("idle_exit"),
+        &world,
+        Opts {
+            cfg: Some(cfg),
+            ..Default::default()
+        },
+    );
+    r.ctrl().start();
+    r.wait(|| world.v() > 0.0, "driving", 5.0);
+    thread::sleep(Duration::from_secs(1)); // driving longer than idle_exit_s: no exit
+    assert!(r.alive());
+    r.ctrl().stop("stop");
+    r.ends_alone(5.0);
+    assert!(r
+        .logs()
+        .contains(&"exit: IDLE for more than 0.6 s ([controller] idle_exit_s)".to_owned()));
+    let (.., meta) = r.end();
+    assert!(meta["steps"].as_i64().unwrap() > 0); // the exit path ran (meta written at the end)
+}
+
+/// [controller] min_free_gb: below it, a drive is stopped (reason on the page), then the run ends.
+#[test]
+fn test_loop_low_disk_stops_the_robot_then_ends() {
+    let world = FakeWorld::realtime(Some(50.0), None, (0.0, 0.0, 0.0));
+    let mut cfg = fake_config();
+    cfg.controller.min_free_gb = 1.0;
+    let low = Arc::new(AtomicBool::new(false));
+    let low2 = low.clone();
+    let r = Run::new(
+        &tmp_dir("low_disk"),
+        &world,
+        Opts {
+            cfg: Some(cfg),
+            disk_free: Some(Box::new(move |_| {
+                Ok(if low2.load(Ordering::SeqCst) { 0.5 } else { 5.0 })
+            })),
+            ..Default::default()
+        },
+    );
+    r.ctrl().start();
+    r.wait(|| world.v() > 0.0, "driving", 5.0);
+    low.store(true, Ordering::SeqCst);
+    r.ends_alone(5.0);
+    assert_eq!(world.v(), 0.0);
+    let logs = r.logs();
+    assert!(logs
+        .iter()
+        .any(|m| m.starts_with("disk almost full (0.50 GB free)")));
+    assert!(logs.contains(&"exit: 0.50 GB free on the disk ([controller] min_free_gb 1)".to_owned()));
+    r.end();
+}
+
+#[test]
+fn test_disk_free_gb_reads_the_disk() {
+    assert!(nav_loop::disk_free_gb(Path::new("/")).unwrap() > 0.0);
+    assert!(nav_loop::disk_free_gb(Path::new("/no/such/folder")).is_err());
 }
 
 /// No IMU sample: no step, so no navigator output, so the stale-perception watchdog halts the drive.

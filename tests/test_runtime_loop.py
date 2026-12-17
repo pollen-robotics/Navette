@@ -312,6 +312,7 @@ def fake_config(**perception):
     cfg = config.load(ROBOT_TOML)
     cfg = cfg.replace("camera", body_z=0.35)  # the fake camera's height
     cfg = cfg.replace("page", timeout_s=0.0)  # no page in these tests
+    cfg = cfg.replace("controller", min_free_gb=0.0)  # whatever this machine's disk
     return cfg.replace("perception", up_g_s=0.2, **perception)
 
 
@@ -463,6 +464,20 @@ def test_loop_pauses_frame_saving_after_a_long_idle_and_resumes_at_start(tmp_pat
     r.end()
     assert [m for m in r.logs if m.startswith("frames:")] == [
         "frames: not saved (idle for > 0.3 s)", "frames: saved again (was idle > 0.3 s)"]
+
+
+@pytest.mark.parametrize("limit, message", [
+    (dict(idle_exit_s=0.6), "exit: IDLE for more than 0.6 s ([controller] idle_exit_s)"),
+    (dict(min_free_gb=1e9), "GB free on the disk ([controller] min_free_gb")])
+def test_loop_ends_by_itself_when_idle_too_long_or_disk_low(tmp_path, limit, message):
+    """[controller] idle_exit_s, min_free_gb reach the Rust loop (its tests cover the drive being stopped)."""
+    logs, stop = [], threading.Event()
+    give_up = threading.Timer(5.0, stop.set)  # a loop that does not end by itself: fails below
+    give_up.start()
+    loop.run(FakeRobot(FakeWorld()), fake_config().replace("controller", **limit), str(tmp_path),
+             stop, lambda odometry, behaviour: FakeNavigator(odometry), FakeUpFilter, log=logs.append)
+    give_up.cancel()
+    assert any(message in m for m in logs), logs
 
 
 def test_loop_stale_imu_stops_stepping_and_the_watchdog_halts(tmp_path):

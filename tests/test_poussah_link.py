@@ -385,13 +385,13 @@ def test_pose_and_clock_through_link():
 
 # ------------------------------------------------------------------ stale BLE links (2026-11-22)
 
-BLUETOOTHCTL = """Device D0:CF:13:73:7E:D9 rmini_wheels
+BLUETOOTHCTL = """Device AA:BB:CC:DD:EE:FF rmini_wheels
 Device 11:22:33:44:55:66 Some Headphones
 """
 
 
 def test_stale_connections_parse_bluetoothctl():
-    assert bl.stale_connections(BLUETOOTHCTL, "rmini_wheels") == ["D0:CF:13:73:7E:D9"]
+    assert bl.stale_connections(BLUETOOTHCTL, "rmini_wheels") == ["AA:BB:CC:DD:EE:FF"]
     assert bl.stale_connections("", "rmini_wheels") == []
     assert bl.stale_connections("garbage line\nDevice X", "rmini_wheels") == []
 
@@ -408,8 +408,8 @@ def test_release_stale_disconnects_only_the_base():
         return Res(BLUETOOTHCTL if cmd[1] == "devices" else "")
 
     logs = []
-    assert bl.release_stale("rmini_wheels", logs.append, run) == ["D0:CF:13:73:7E:D9"]
-    assert calls == [["bluetoothctl", "devices", "Connected"], ["bluetoothctl", "disconnect", "D0:CF:13:73:7E:D9"]]
+    assert bl.release_stale("rmini_wheels", logs.append, run) == ["AA:BB:CC:DD:EE:FF"]
+    assert calls == [["bluetoothctl", "devices", "Connected"], ["bluetoothctl", "disconnect", "AA:BB:CC:DD:EE:FF"]]
     assert len(logs) == 1
 
     def missing(cmd, **kw):

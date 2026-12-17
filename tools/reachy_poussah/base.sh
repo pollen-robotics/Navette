@@ -1,5 +1,5 @@
 #!/bin/sh
-# The Poussah base over Bluetooth:  base.sh check  (its state)  |  base.sh restart  (reboot it; sitting only)
+# The hoverboard base over Bluetooth:  base.sh check  (its state)  |  base.sh restart  (reboot it; sitting only)
 NAV=/home/pollen/navette
 if pgrep -f "navette.runtime --robo[t]" >/dev/null; then
     echo "Navette is running and holds the base's Bluetooth link: stop it first (~/navette/stop_nav.sh)."

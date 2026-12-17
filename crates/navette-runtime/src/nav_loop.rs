@@ -102,6 +102,20 @@ pub const GOTO_PRIOR_DEG: f64 = 1.0;
 pub const STOP_WAIT_S: f64 = 4.0;
 /// A camera that saves every frame stops saving after this long IDLE, and saves again from the next START.
 pub const IDLE_SAVE_S: f64 = 30.0;
+/// s between two checks of the free disk space ([controller] min_free_gb)
+pub const DISK_CHECK_S: f64 = 10.0;
+
+/// Free space (GB) on the disk holding `path`, for a normal user (as Python's shutil.disk_usage().free).
+pub fn disk_free_gb(path: &Path) -> std::io::Result<f64> {
+    use std::os::unix::ffi::OsStrExt;
+    let p = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: statvfs is plain numbers (all-zero is valid); p is NUL-terminated and outlives the call
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(p.as_ptr(), &mut s) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(s.f_bavail as f64 * s.f_frsize as f64 / 1e9)
+}
 
 /// What the runtime reads of a navigator output (the core's NavOut, its state as a string); also built here
 /// for the zero-velocity hold of a head glance.
@@ -1288,6 +1302,9 @@ pub struct RunArgs {
     pub command_thread: bool,
     /// IDLE_SAVE_S (a test shortens it, as Python's monkeypatch)
     pub idle_save_s: f64,
+    /// DISK_CHECK_S and disk_free_gb (a test replaces them)
+    pub disk_check_s: f64,
+    pub disk_free_gb: DiskFree,
     /// Called with each preview view (every `page.preview_s`), the navigator and the step's scan, before
     /// the view is published: the Python bindings render Python's preview picture from it.
     pub on_view: Option<OnView>,
@@ -1298,6 +1315,9 @@ pub struct RunArgs {
     /// Python, goto only with a shadow.
     pub goto_without_slam: bool,
 }
+
+/// [`RunArgs::disk_free_gb`].
+pub type DiskFree = Box<dyn Fn(&Path) -> std::io::Result<f64> + Send>;
 
 /// [`RunArgs::on_view`].
 pub type OnView = Box<dyn FnMut(&View, &dyn Nav, &Scan) + Send>;
@@ -1318,6 +1338,8 @@ impl Default for RunArgs {
             time: Arc::new(SystemTime),
             command_thread: true,
             idle_save_s: IDLE_SAVE_S,
+            disk_check_s: DISK_CHECK_S,
+            disk_free_gb: Box::new(disk_free_gb),
             on_view: None,
             keyframes_shared: None,
             goto_without_slam: true,
@@ -1395,6 +1417,8 @@ pub fn run(
         time,
         command_thread,
         idle_save_s,
+        disk_check_s,
+        disk_free_gb,
         mut on_view,
         keyframes_shared,
         goto_without_slam,
@@ -1553,7 +1577,9 @@ pub fn run(
         let (mut t_preview, mut preview_ms) = (0.0, 0.0);
         let mut w0: Option<f64> = None;
         let mut mount_checked = false;
-        let mut idle_since: Option<f64> = None; // frame time the controller became IDLE (IDLE_SAVE_S)
+        let mut idle_since: Option<f64> = None; // frame time the controller became IDLE (IDLE_SAVE_S, idle_exit_s)
+        let mut t_disk: Option<f64> = None; // frame time of the last free-space check
+        let cc = &cfg.controller;
         let mut pitch_check = PitchCheck::new();
         let mut stuck_check = StuckCheck::new();
         {
@@ -1610,6 +1636,32 @@ pub fn run(
                         },
                         py_g(idle_save_s)
                     ));
+                }
+            }
+            // the run ends (exit path below: robot stopped, map saved; the process exits) when IDLE for too long or
+            // the disk is almost full: its logs grow ~75 MB/h even IDLE (robot 1, 2026-12-01: 16 h IDLE filled it)
+            if cc.idle_exit_s > 0.0 && idle_since.is_some_and(|since| t - since > cc.idle_exit_s) {
+                log(&format!(
+                    "exit: IDLE for more than {} s ([controller] idle_exit_s)",
+                    py_g(cc.idle_exit_s)
+                ));
+                break;
+            }
+            if cc.min_free_gb > 0.0 && t_disk.is_none_or(|last| t - last > disk_check_s) {
+                t_disk = Some(t);
+                let free = disk_free_gb(out_dir)?;
+                if free < cc.min_free_gb {
+                    if ctrl.state() == CtrlState::Idle {
+                        log(&format!(
+                            "exit: {free:.2} GB free on the disk ([controller] min_free_gb {})",
+                            py_g(cc.min_free_gb)
+                        ));
+                        break;
+                    }
+                    let why = format!("disk almost full ({free:.2} GB free): stopping, the run then ends");
+                    log(&why);
+                    ctrl.stop(&why);
+                    ctrl.set_notice(&why);
                 }
             }
             let w2 = time.perf_counter();

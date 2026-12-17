@@ -4,17 +4,37 @@ Two machines: a **laptop** (Linux, x86-64) builds and tests, and the **robot** (
 Pi CM4, 64-bit Raspberry Pi OS) runs. The robot has too little disk space for a Rust toolchain, so the wheel is
 cross-built on the laptop and copied over. Nothing here touches the robot's own Python environments.
 
-Reference setup: Reachy Mini (Wireless) on the Poussah base. Commands assume the robot answers as
-`reachy-mini.local` and its user is `pollen`. Updating a robot already installed, maps, rolling back:
-`docs/DEPLOY.md`; another robot: `docs/NEW_ROBOT.md`.
+Reference setup: Reachy Mini (Wireless) on the Reachy Mini Hoverboard base. File and module names say
+`reachy_poussah`, after the development base Navette was written on (last section): they are the right ones.
+Commands assume the robot answers as `reachy-mini.local` and its user is `pollen`. Updating a robot already
+installed, maps, rolling back: `docs/DEPLOY.md`; another robot: `docs/NEW_ROBOT.md`.
 
-**Base firmware**: `hoverboard-nav` branch of `pollen-robotics/firmware_poussah`, commit 09b917e or later (it loads
-its Mini settings from its seat switch, gives the gyro heading and the ready-to-stand flag, and since 09b917e
-really cuts the motors when it sits after a fall: older builds could keep driving the wheels). Build and flash over
-USB from that repository (see its `HOVERBOARD.md`): `pio run -e hoverboard`, then `tools/flash.sh` (keeps the
-base's own calibration). The base must also be calibrated (`[hello] setup=7`): see `HOVERBOARD.md`, "Per-base
-setup". Older firmware works only with the settings line in the config (`[adapter] stand_settings`, the comment
-there gives it) and without the gyro heading (heading then drifts ~30 deg per 2 m).
+## 0. The base
+
+Navette needs a base firmware with the navigation link:
+[`pollen-robotics/firmware_hoverboard_seed`](https://github.com/pollen-robotics/firmware_hoverboard_seed), branch
+`evt-nav-dev`. Section 3 checks what a base runs. To flash it, with [PlatformIO](https://platformio.org/) and the
+base on USB:
+
+```bash
+git clone -b evt-nav-dev https://github.com/pollen-robotics/firmware_hoverboard_seed.git
+pio run -d firmware_hoverboard_seed -e hoverboard -t upload
+```
+
+The base keeps its calibration. Then unplug it and **switch it off and on** (hold its button 2 s and release; wait
+10 s) before it stands up: after a flash the wheel sensors can read wrong until a real power-on.
+
+The base must be calibrated (`[hello] setup=7`), once per base: "Hoverboard setup" in the firmware's README. Its motor
+calibration (`pa1`) turns the wheels: keep them off the ground.
+
+Limits with this base today:
+
+- **Bluetooth only.** Keep `base_link = "ble"`: over USB, Navette opens the port in a way that can reset this board,
+  and asks a telemetry rate (50 Hz) that it refuses there.
+- **No Bluetooth PIN.** A base that stores its label serial asks for a PIN, which Navette does not send yet: it then
+  gets no `[hello]`, and START is refused.
+- **Stopping distance and seat height** in the config (`[safety] decel`, `base_lag_s`; `[camera] body_z`) were measured
+  on the development base, not yet again on this one: keep the default speeds, and stay next to the robot.
 
 ## 1. Laptop
 
@@ -22,10 +42,10 @@ Prerequisites: [uv](https://docs.astral.sh/uv/), [rustup](https://rustup.rs/) (s
 Hugging Face CLI for the floor model (`uv tool install huggingface_hub`, gives `hf`).
 
 ```bash
-git clone https://github.com/SteveNguyen/Navette.git navette
+git clone https://github.com/pollen-robotics/Navette.git navette
 uv sync --project navette                       # builds the extension, installs the dev tools
-uv run --project navette pytest -q navette/tests    # ~1.5 min, no hardware
-cargo test --manifest-path navette/Cargo.toml
+uv run --project navette pytest -q navette/tests    # ~6 min, no hardware
+cargo test --release --workspace --exclude navette-py --manifest-path navette/Cargo.toml
 ```
 
 Build the robot's wheel (aarch64, abi3: any CPython >= 3.10, glibc >= 2.17):
@@ -43,7 +63,7 @@ The robot config `robots/reachy_poussah.toml` names four files in its `[adapter]
 
 | Key | File | Where it comes from |
 |---|---|---|
-| `model` | `models/floor.onnx` | the floor segmentation model of the `floor_seg` project, `v10c_crossdoor` for now (public development repo; its card has the scores): `hf download SteveNguyen/reachy-mini-floor-seg-dev --include "v10c_crossdoor/floor.onnx" --local-dir <dir>` |
+| `model` | `models/floor.onnx` | the floor segmentation model of the `floor_seg` project (release `v10c_crossdoor`; its model card has the scores): `hf download pollen-robotics/floor_seg floor.onnx --local-dir <dir>` |
 | `calib` | `calib/calib.json` | camera intrinsics `{"image_resolution", "K", "D"}` of the head camera |
 | `r_cam_imu` | `calib/R_cam_imu.json` | rotation from the head IMU's axes to the camera's |
 | `handeye` | `calib/handeye_X.json` | camera pose in the head frame |
@@ -52,24 +72,33 @@ The three calibration files are in the repository, `robots/calib/`: they are the
 Reachy Mini of the same hardware closely enough to start (same lens, same head). The calibration tools are not
 part of Navette yet. Only the floor model has to be fetched.
 
-Optional, for `[slam] reloc = "geo"` only: `[slam] xfeat_model`, `models/xfeat_640x352.onnx`, the XFeat network
-(Apache-2.0, arXiv 2404.19174) exported to ONNX for a 1 x 1 x 352 x 640 grayscale input, outputs `feats`,
-`keypoints`, `heatmap` (`xfeat_width = 640`). The export script is not part of Navette yet.
+Its `[slam]` table names two more:
 
-Check `[adapter]` in the config: `base_link` (`"ble"` or `"usb"`), `ble_name` (the base's Bluetooth name, from its
-`[hello] name=`), `usb_port`. A base with another seat height (the reference one is 4 cm): `[camera] body_z` =
-0.177 + seat height (m); every distance the camera measures scales with it.
+- `vocab`, `places/orb_vocab_k1000.npz`: in the repository, `robots/places/`. Required with `--slam` (`run_nav.sh`).
+- `xfeat_model`, `models/xfeat_640x352.onnx`: optional, for `reloc = "geo"`, the better way to find the robot's place in
+  a saved map. It is the XFeat network (Apache-2.0, arXiv 2404.19174) exported to ONNX for a 1 x 1 x 352 x 640
+  grayscale input, outputs `feats`, `keypoints`, `heatmap` (`xfeat_width = 640`). Neither the file nor its export
+  script is published yet. Without it Navette logs `ORB votes instead` and uses the older method, which
+  recognises its place less often.
+
+Check `[adapter] ble_name` in the config. It is the start of the base's Bluetooth name, `rmini_wheels_<4 characters>`:
+the default `rmini_wheels` takes the strongest one in range. **With several bases around, put the full name**, or the
+robot may drive another one. A base with another seat height (the config's is 4 cm): `[camera] body_z` = 0.177 + seat
+height (m); every distance the camera measures scales with it.
 
 ## 3. Robot
 
 Copy the wheel, the config and its files (the robot keeps them under `~/navette/`):
 
 ```bash
-ssh pollen@reachy-mini.local "mkdir -p ~/navette/wheel ~/navette/pylib ~/navette/robot/models ~/navette/robot/calib ~/navette/runs"
+ssh pollen@reachy-mini.local "mkdir -p ~/navette/wheel ~/navette/pylib ~/navette/robot/models ~/navette/robot/calib ~/navette/robot/places ~/navette/runs"
 scp navette/target/wheels/navette-*.whl pollen@reachy-mini.local:navette/wheel/
 scp navette/robots/reachy_poussah.toml pollen@reachy-mini.local:navette/robot/
 scp floor.onnx pollen@reachy-mini.local:navette/robot/models/
 scp navette/robots/calib/*.json pollen@reachy-mini.local:navette/robot/calib/
+scp navette/robots/places/orb_vocab_k1000.npz pollen@reachy-mini.local:navette/robot/places/
+scp navette/tools/reachy_poussah/* pollen@reachy-mini.local:navette/
+ssh pollen@reachy-mini.local "chmod +x ~/navette/*.sh"
 ```
 
 Install into a private folder, without dependencies: the robot's app environment (`/venvs/apps_venv`) already
@@ -103,7 +132,17 @@ PYTHONPATH=~/navette/pylib /venvs/apps_venv/bin/python -c \
     "from navette.config import load; load('$HOME/navette/robot/reachy_poussah.toml'); print('config ok')"
 ```
 
-Optional, once per software version or new unit: the test suite on the robot (~7 min). It checks that the CM4's
+Check the base too (switched on, sitting, no phone app connected; nothing moves):
+
+```bash
+cd ~/navette
+PYTHONPATH=pylib /venvs/apps_venv/bin/python base_status.py robot/reachy_poussah.toml nh
+```
+
+It must print a `[hello]` line with `proto=1` and `setup=7`, and a `[diag]` line with `mini=1` (the Mini on its seat).
+No `[hello]`: an older firmware, or a base with a PIN (section 0).
+
+Optional, once per software version or new unit: the test suite on the robot (slower than on the laptop). It checks that the CM4's
 maths and OpenCV give the same results as the laptop. Copy `navette/tests` and `navette/robots` over (the tests
 read the repository's config, calibration and vocabulary); pytest goes into a folder of its own, the runtime
 never sees it:
@@ -128,7 +167,14 @@ PYTHONPATH=~/navette/pylib:~/navette/testlib /venvs/apps_venv/bin/python -m pyte
 
 ## 5. Run
 
-On the robot:
+On the robot, exploration with a saved map of the home:
+
+```bash
+~/navette/run_nav.sh            # map "home"; run_nav.sh <name> for another one
+```
+
+It checks the base, wakes the Mini up if needed (**its head rises**) and starts Navette; `~/navette/stop_nav.sh` stops it
+from another terminal. Or the runtime itself, here without the saved map:
 
 ```bash
 cd ~/navette
@@ -166,6 +212,8 @@ PYTHONPATH=~/navette/pylib /venvs/apps_venv/bin/python -m navette.runtime \
   obstacle (turn away). Every watchdog stays on (silent page, stale perception, base fault). The session name
   (lower case letters, digits, `_` and `-`, up to 32 characters, starting with a letter or digit) goes into the
   run's `meta.json` (`"session"`) for the dataset import.
+- The program ends by itself after 30 min without a START, or when the disk has less than 1 GB free (`[controller]
+  idle_exit_s`, `min_free_gb`): start it again.
 - Ctrl-C ends the program (the base is stopped and sat down). If the ssh session drops, the program ends too and
   the base's own dead-man stops it; to run independently of the ssh session, start it with `setsid -f` and a log
   file.
@@ -198,9 +246,17 @@ uv run --project navette --extra reachy-poussah python -m navette.runtime \
 | START refused: `not ready to stand` / `sitting down` | the base is still settling on its rest after a sit: wait a second, press START again |
 | START refused: `setup=...` | the base is not calibrated (firmware setup must be 7) |
 | `no [nav] from the base` | base off, out of Bluetooth range, or `ble_name` wrong |
+| `no [hello] from the base` | firmware without the navigation link, or a base that asks for a Bluetooth PIN (section 0) |
+| `run_nav.sh`: `The base is still not OK` | the base is off, off its rest or in IMU fault: sit it on its back rest, switch it off (hold its button 2 s, release) and on. `run_nav.sh` can restart only a base that was given a number. A base that asks for a Bluetooth PIN ends here too (section 0) |
 | `no BLE device named ...` | the base is off, or the robot still holds a link from a run that died (a connected base does not advertise): the adapter releases such a link and scans again; by hand: `bluetoothctl devices Connected`, then `bluetoothctl disconnect <MAC>` |
-| page shows `base event imu_fault`, START refused (`not on a rest`, tilt far from 10-17 deg on the back rest and from -17 to -10 deg on the front one) | the base's IMU is in fault (2026-11-22: its accelerometer read ~0 g): power-cycle the base, let it sit still a few seconds |
+| page shows `base event imu_fault`, START refused (`not on a rest`, tilt far from 10-17 deg on the back rest and from -17 to -10 deg on the front one) | the base's IMU is in fault (2026-11-22: its accelerometer read ~0 g): switch the base off and on, let it sit still a few seconds |
 | run halted `phone page silent for 2 s (WiFi?)` when changing rooms | a mesh WiFi moving the robot to another access point (docs/PLAN.md, WiFi roaming): use the phone's hotspot for test sessions |
 | page unreachable from a phone | `.local` name on Android: use the IP; the robot's WiFi can also drop (the run then halts by itself) |
 | robot halted, page and ssh unreachable, head still holding | the robot's WiFi dropped (seen twice on the reference unit, during runs with the Bluetooth base link); the program keeps running and logging; it does not come back by itself: restart the Mini (head on the body), then copy the run |
 | no mode buttons or no joystick on the page | the browser shows an earlier version's page: reload it (the joystick shows once a START in the Teleop mode is running or chosen last) |
+
+## The development base (Poussah)
+
+Everything above holds for the Poussah base, except its firmware: branch `hoverboard-nav` of
+`pollen-robotics/firmware_poussah` (internal), commit 09b917e or later (older builds could keep driving the wheels when
+the base sat after a fall). Build, flash and calibrate it as its `HOVERBOARD.md` says. `base_link = "usb"` was written for it.

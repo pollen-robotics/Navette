@@ -1,5 +1,5 @@
-Navette on this robot (Reachy Mini on the Poussah base)
-======================================================
+Navette on this robot (Reachy Mini on its hoverboard base)
+==========================================================
 
 Start (base switched on, sitting on its back rest, the Mini on it):
 
@@ -15,7 +15,8 @@ Stop the program (the map is saved):  Ctrl-C in its terminal, or  ~/navette/stop
 
 The base:
     ~/navette/base.sh check          print its state (tilt on the rest: ~14 deg)
-    ~/navette/base.sh restart        restart it over Bluetooth (sitting only; Navette must not run)
+    ~/navette/base.sh restart        restart it over Bluetooth (sitting only; Navette must not run;
+                                     a base without a number: switch it off and on instead)
 run_nav.sh checks the base first and restarts it once if its tilt is wrong (a known IMU fault:
 the page then says START refused "not on its back rest", tilt around -45 deg).
 

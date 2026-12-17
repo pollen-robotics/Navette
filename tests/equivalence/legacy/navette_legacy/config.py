@@ -109,6 +109,8 @@ class ControllerCfg:
     w_max: float            # rad/s
     cmd_hz: float           # command rate; must stay well above 1 / (the base's dead-man time)
     start_timeout_s: float  # s, halt if the base is not DRIVING this long after START
+    idle_exit_s: float      # (added with the Rust loop's options: this copy reads the same robots/*.toml
+    min_free_gb: float      #  and does not use them)
 
 
 @dataclass(frozen=True)

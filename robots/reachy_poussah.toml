@@ -1,4 +1,5 @@
-# Reachy Mini on the Poussah self-balancing base.
+# Reachy Mini on its self-balancing hoverboard base. ("poussah": the development base, where most values below were
+# measured; [safety] decel, base_lag_s and [camera] body_z are still to be measured again on the product base.)
 # Lengths in m, times in s, speeds in m/s and rad/s. Every key is required (navette/config.py).
 
 [robot]
@@ -155,6 +156,11 @@ v_max = 0.15           # cap after the collision monitor
 w_max = 0.5
 cmd_hz = 20.0          # the base's dead-man is 0.5 s
 start_timeout_s = 10.0 # stand-up: measured 0.25 s
+# The run logs the IMU, head and base all the time, also while IDLE (~75 MB/h): robot 1, 2026-12-01, left IDLE for
+# 16 h, filled its 14 GB disk. The run ends (map saved, process exits) after this long IDLE, or when the disk's free
+# space falls below min_free_gb (stopping the robot first if it drives). 0 = off.
+idle_exit_s = 1800.0
+min_free_gb = 1.0
 
 [page]
 port = 8090
@@ -223,8 +229,8 @@ nav_pitch_deg = 15.0     # head pitch (down) while navigating
 # ~0.24 / ~0.20 m at 25 / 30, estimated) but rolls toward what it checks: needs that room kept first.
 glance_pitch_deg = 0.0
 daemon_python = "/venvs/mini_daemon/bin/python"  # runs the 400 Hz IMU reader (needs smbus3)
-base_link = "ble"        # "ble" or "usb"
-ble_name = "rmini_wheels"
+base_link = "ble"        # "ble"; "usb" on the development base only (docs/INSTALL.md, section 0)
+ble_name = "rmini_wheels"  # start of the base's Bluetooth name (the strongest wins): several bases around = full name
 usb_port = "/dev/ttyACM0"
 nav_rate_hz = 50         # the base's telemetry rate
 # Base settings sent before each stand-up, while it sits (RAM only: lost at reboot). Empty: since firmware

@@ -4,7 +4,11 @@ A small navigation stack for robots with one camera: from a floor mask to a safe
 and runtime (loop, START / STOP, watchdogs, logs, replay, SLAM shadow) with Python bindings, light enough for a
 Raspberry Pi CM4; a Python package around them (robot adapters, command line, phone page); one adapter and one
 config file per robot. First robot: Reachy Mini on
-the Poussah self-balancing base. Plan and decisions: [docs/PLAN.md](docs/PLAN.md).
+its self-balancing hoverboard base. **Install it on a robot: [docs/INSTALL.md](docs/INSTALL.md).** Plan and
+decisions: [docs/PLAN.md](docs/PLAN.md).
+
+("Poussah", in file and module names such as `reachy_poussah`, is the development base Navette was written on; the
+same adapter and config drive the product base.)
 
 What it does each frame: floor mask -> per-bearing scan (a virtual laser scan) -> occupancy grid ->
 behaviour (frontier exploration, straight ahead, or a joystick on the phone page) -> collision monitor ->
@@ -71,7 +75,7 @@ Needs a Rust toolchain and [uv](https://docs.astral.sh/uv/). From the repository
 
 ## Run on a robot
 
-On the robot: the wheel (below), the robot's config and the files its `[adapter]` table names, beside the
+Step by step for the Reachy Mini: [docs/INSTALL.md](docs/INSTALL.md). In short, on the robot: the wheel (below), the robot's config and the files its `[adapter]` table names, beside the
 config (for the Reachy Mini: the floor model and three calibration files, see `robots/reachy_poussah.toml`).
 
     pip install "navette-0.1.0-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl[reachy-poussah]"
