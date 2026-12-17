@@ -76,16 +76,16 @@ fn numpy_sum(a: &[f64]) -> f64 {
         let half = n / 2 - (n / 2) % 8;
         return numpy_sum(&a[..half]) + numpy_sum(&a[half..]);
     }
-    let mut blocks = a.chunks_exact(8);
-    let mut r = [0.0; 8];
-    r.copy_from_slice(blocks.next().expect("n >= 8"));
-    for block in blocks.by_ref() {
+    // numpy's order: 8 running sums over the blocks of 8, combined pairwise, then the remainder in order
+    let (blocks, rest) = a.as_chunks::<8>();
+    let mut r = blocks[0]; // n >= 8
+    for block in &blocks[1..] {
         for (r, &x) in r.iter_mut().zip(block) {
             *r += x;
         }
     }
     let sum = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
-    blocks.remainder().iter().fold(sum, |s, &x| s + x)
+    rest.iter().fold(sum, |s, &x| s + x)
 }
 
 /// The goal headings of frontier exploration: the planner's path, or the recovery turn in progress.
@@ -880,7 +880,10 @@ mod tests {
         let cmds = drive(&mut fe, &g, 1.0, -0.6, 1.0, 14);
         let first = cmds.iter().position(|c| c.0 == 0.0).expect("a look");
         let x = -0.6 + 0.05 * first as f64;
-        assert!(x - -0.55 > LOOK_COSTLY_M - 0.05 && fe.full_looks == 1, "{x} {cmds:?}");
+        assert!(
+            x - -0.55 > LOOK_COSTLY_M - 0.05 && fe.full_looks == 1,
+            "{x} {cmds:?}"
+        );
         assert_eq!(fe.state(), State::Look);
         // a distance look is not due near the step either: back over it, no look
         let mut fe = looking(0.1, 0.0);

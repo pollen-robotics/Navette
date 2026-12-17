@@ -31,7 +31,9 @@ navette/
                                look-around, recovery when blocked
     src/controller/dwa.rs      arc sampling and scoring
     src/navigator.rs           one step: grid -> behaviour -> collision monitor -> smoother
-  crates/navette-py/         PyO3 bindings (abi3 wheel), module navette._core
+  crates/navette-runtime/    runtime and SLAM in Rust (the Python modules below re-export its bindings)
+  crates/navette-vision/     image functions for the runtime and SLAM (pure Rust ports of the OpenCV calls)
+  crates/navette-py/         PyO3 bindings (abi3 wheel), module navette._core (+ _core._rt, _core._slam)
   python/navette/            Python package
     __init__.py                re-exports the core classes
     config.py                  robot config (TOML) -> parameter objects
@@ -232,6 +234,24 @@ inputs the prototype handled unsafely, and on purpose:
 Unchanged on purpose: the controller's speed cap (`controller.v_max`) scales the command after the collision
 monitor and does not limit the arc controller's candidate speeds (`explore.v_set`), as in the prototype's
 live loop. The planner's search stops once every frontier cell is settled: same plans.
+
+## Rust runtime only (for now)
+
+`crates/navette-runtime` is the runtime the Python package binds (`navette._core._rt`); these options are for
+robots that run it without Python. Each is off unless a robot's config asks for it.
+
+- **Survey** (`survey.rs`, optional table `[survey]`): a legged robot (the Pollen microduck) shakes ±7° at
+  ~1.5 Hz while it walks, and a frame taken mid-step puts the floor at the wrong distance. With `[survey]
+  enabled`, a navigator step adds its frame to the map only when the base has been still for `still_s` (no
+  command sent, odometry under `still_v` / `still_w`; core: `Navigator::set_mapping`, on by default so the
+  goldens are unchanged); while it drives it plans on that map and checks its commands against it and its
+  scan. Every `every_m` driven or `every_deg` turned, and at each START, it holds still and looks ahead, then
+  `yaw_deg` to each side with the head (`Head::look_yaw`), `n_frames` frames each into the map
+  (`Navigator::observe`). The navigator's clock leaves the surveys out, so an explorer is not "blocked" by one.
+  A head that is there for the survey alone says so (`Head::glances` false) and no glance runs.
+- **Goto without SLAM**: offered without a SLAM shadow, the goal in the navigator's odometry frame
+  (`Goto::update_odometry`); Python offers goto with a SLAM shadow only.
+- **`config::parse`**: a config's text, for a daemon that carries its robot config in its binary.
 
 ## Phases
 
