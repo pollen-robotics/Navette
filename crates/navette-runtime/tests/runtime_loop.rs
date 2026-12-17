@@ -22,14 +22,16 @@ use helpers::{approx, approx_abs, arange, fake_config, matmul, read_csv, robot_t
 use navette_core::collision_monitor::SafetyParams;
 use navette_core::controller::dwa::ExploreParams;
 use navette_core::exploration::frontier::FrontierParams;
+use navette_core::geometry::Point2;
 use navette_core::navigator::{Behaviour, NavigatorParams};
 use navette_core::occupancy_grid::{OccupancyGrid, OccupancyGridParams};
+use navette_core::scan::Scan;
 use navette_runtime::config::{self, Config};
 use navette_runtime::controller::{Controller, CtrlState};
-use navette_runtime::glance::{Glance, GlanceFrame};
+use navette_runtime::glance::{Glance, GlanceFrame, NoPath};
 use navette_runtime::interfaces::{Head, ImuSample, Mat4, Odometry, IDENTITY4};
 use navette_runtime::localization::OdometryLocalization;
-use navette_runtime::nav_loop::{self, Nav, RunArgs};
+use navette_runtime::nav_loop::{self, Nav, NavOut, RunArgs};
 use navette_runtime::testing::fakes::{
     camera_rotation, Call, CameraOptions, FakeNavigator, FakeRobot, FakeUpFilter, FakeWorld, NavRecord,
 };
@@ -143,6 +145,8 @@ struct TestHead {
     move_s: f64,
     moves: Arc<Mutex<Vec<&'static str>>>,
     back: bool,
+    /// Head::glances_without_path
+    no_path: bool,
 }
 
 impl TestHead {
@@ -151,6 +155,7 @@ impl TestHead {
             move_s: 0.5,
             moves: Arc::default(),
             back,
+            no_path: false,
         }
     }
     fn moves(&self) -> Vec<&'static str> {
@@ -170,6 +175,9 @@ impl Head for TestHead {
     }
     fn is_back(&mut self) -> bool {
         self.back
+    }
+    fn glances_without_path(&self) -> bool {
+        self.no_path
     }
 }
 
@@ -215,6 +223,22 @@ fn test_glance_resends_the_move_back_until_the_head_is_back() {
     );
     // still not back after the retries: ends anyway
     assert!(g.frame(&mut head, 3.6, Some([0.0; 3])).is_none() && g.failed);
+}
+
+/// Only an explorer that drives, asks for nothing and keeps at it for a second has no path.
+#[test]
+fn test_no_path_is_a_second_of_drive_without_a_command() {
+    let mut n = NoPath::default();
+    assert!(!n.update(10.0, "DRIVE", 0.0, 0.0) && !n.update(10.9, "DRIVE", 0.0, 0.0));
+    assert!(n.update(11.0, "DRIVE", 0.0, 0.0));
+    for (state, v, w) in [("DRIVE", 0.2, 0.0), ("DRIVE", 0.0, 1.0), ("LOOK", 0.0, 0.0)] {
+        assert!(!n.update(11.1, state, v, w), "{state} {v} {w}");
+        assert!(
+            !n.update(11.2, "DRIVE", 0.0, 0.0),
+            "counted afresh after {state} {v} {w}"
+        );
+        assert!(n.update(12.3, "DRIVE", 0.0, 0.0));
+    }
 }
 
 // ------------------------------------------------------------------ geometry and pose
@@ -554,6 +578,8 @@ struct Opts {
     head: Option<TestHead>,
     v: f64,
     stop_m: f64,
+    /// no way forward until this many frames were observed ([`Boxed`])
+    boxed_until: usize,
     /// Python: monkeypatch.setattr(loop, "IDLE_SAVE_S", ...)
     idle_save_s: f64,
     /// Python: monkeypatch.setattr(FakeRobot, "__init__", ...): changes the fake robot before the loop starts
@@ -569,9 +595,52 @@ impl Default for Opts {
             head: None,
             v: 0.1,
             stop_m: 0.6,
+            boxed_until: 0,
             idle_save_s: nav_loop::IDLE_SAVE_S,
             patch: None,
         }
+    }
+}
+
+/// A FakeNavigator as an explorer that finds no way forward until `until` frames were observed.
+struct Boxed {
+    nav: FakeNavigator,
+    until: usize,
+}
+
+impl Nav for Boxed {
+    fn step(
+        &mut self,
+        t: f64,
+        dt: f64,
+        pose: [f64; 3],
+        scan: &Scan,
+        cam_h: f64,
+        a: f64,
+        v: f64,
+        w: f64,
+        v_prev: f64,
+    ) -> NavOut {
+        let out = self.nav.step(t, dt, pose, scan, cam_h, a, v, w, v_prev);
+        if self.nav.record.lock().unwrap().observed.len() < self.until {
+            return NavOut::new(0.0, 0.0, 0.0, 0.0, "DRIVE", false);
+        }
+        out
+    }
+    fn observe(&mut self, t: f64, pose: [f64; 3], scan: &Scan, cam_h: f64) {
+        self.nav.observe(t, pose, scan, cam_h)
+    }
+    fn set_request(&mut self, v: f64, w: f64, t: f64) {
+        self.nav.set_request(v, w, t)
+    }
+    fn grid(&self) -> Option<&OccupancyGrid> {
+        self.nav.grid()
+    }
+    fn frontier(&self) -> Option<&[Point2]> {
+        self.nav.frontier()
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
     }
 }
 
@@ -616,11 +685,12 @@ impl Run {
         );
         let cfg = o.cfg.unwrap_or_else(fake_config);
         let (v, stop_m, dry_run, idle_save_s) = (o.v, o.stop_m, o.dry_run, o.idle_save_s);
+        let until = o.boxed_until;
         let thread = thread::spawn(move || {
             let make_navigator = Box::new(move |odometry: bool, _behaviour: &str| {
                 let nav = FakeNavigator::new(odometry, v, stop_m);
                 navs2.lock().unwrap().push(nav.record.clone());
-                Box::new(nav) as Box<dyn Nav>
+                Box::new(Boxed { nav, until }) as Box<dyn Nav>
             });
             let args = RunArgs {
                 dry_run,
@@ -1062,4 +1132,51 @@ fn test_loop_glance_at_start_holds_and_feeds_the_map() {
         .unwrap();
     // zeros during the glance
     assert!(i_first_go > 5 && cmds[..i_first_go].iter().all(|c| f(c, "v") == 0.0));
+}
+
+/// No way forward: a head that asks for it looks down once more, the navigator's clock leaves the look out, and
+/// the robot goes once the map is corrected. Any other head stays as it was: one glance, at the start.
+#[test]
+fn test_loop_glances_without_a_path_only_for_a_head_that_asks() {
+    for no_path in [true, false] {
+        let head = TestHead {
+            move_s: 0.5,
+            no_path,
+            ..TestHead::new(true)
+        };
+        let mut cfg = fake_config();
+        cfg.glance.cooldown_s = 0.2;
+        let world = FakeWorld::realtime(None, None, (0.0, 0.0, 0.0));
+        let r = Run::new(
+            &tmp_dir(&format!("glance-no-path-{no_path}")),
+            &world,
+            Opts {
+                cfg: Some(cfg),
+                head: Some(head.clone()),
+                boxed_until: 4, // the start's glance is 2
+                ..Default::default()
+            },
+        );
+        r.ctrl().start();
+        if !no_path {
+            r.wait(|| r.n_navs() == 2 && r.n_steps(1) > 0, "the start's glance", 5.0);
+            thread::sleep(Duration::from_secs(3));
+            assert!(world.v() == 0.0 && r.n_observed(1) == 2);
+            assert_eq!(head.moves(), ["down", "back"]);
+            r.end();
+            continue;
+        }
+        r.wait(|| world.v() > 0.0, "driving after the second glance", 10.0);
+        assert_eq!(head.moves(), ["down", "back", "down", "back"]);
+        assert!(r.logs().iter().any(|m| m.contains("no way forward")));
+        // the look took over 1.6 s (2 x (0.5 + 0.3)); on the navigator's clock its steps stay next to each other
+        let t: Vec<f64> = r.nav(1).steps.iter().map(|s| s.t).collect();
+        let gap = t.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max);
+        assert!(gap < 0.6, "{gap}");
+        let (_, steps, _, _) = r.end();
+        assert!(steps
+            .iter()
+            .filter(|s| s["state"] == "GLANCE")
+            .all(|s| f(s, "v") == 0.0 && f(s, "w") == 0.0));
+    }
 }

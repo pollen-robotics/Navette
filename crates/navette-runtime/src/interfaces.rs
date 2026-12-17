@@ -336,6 +336,12 @@ pub trait Head: Send {
     fn glances(&self) -> bool {
         true
     }
+    /// Whether to also glance when the explorer stands with no way forward ([`crate::glance::NoPath`]), as for a
+    /// false or a badly placed obstacle just ahead. False: only at the start and at a never-seen blind zone. Rust
+    /// only, for a head that costs the base nothing to move (a legged robot's).
+    fn glances_without_path(&self) -> bool {
+        false
+    }
     /// For `[survey]`: start turning the camera to `yaw` (rad, counter-clockwise seen from above, 0 = the
     /// navigation pose), at the navigation pitch. Must not block. The discrete survey calls it once per pose and
     /// waits move_s plus a settling time; the continuous sweep (`yaw_rate_dps` > 0) calls it every frame with a

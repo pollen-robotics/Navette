@@ -261,6 +261,11 @@ robots that run it without Python. Each is off unless a robot's config asks for 
   The navigator's clock leaves the surveys out, so an explorer is not "blocked" by one. A head that is there
   for the survey alone says so (`Head::glances` false) and no glance runs. `n_frames`, `yaw_rate_dps`,
   `turn_deg`, `turn_w` and `map_moving` may be left out (their defaults are the survey of before).
+- **A look down without a path** (`glance::NoPath`): a head that says so (`Head::glances_without_path`, default
+  false, so every other robot glances as before) also looks down once the explorer has stood 1 s in DRIVE asking
+  for neither speed nor turn: every arc is refused, by the scan or by the map. For a false obstacle mapped just
+  ahead, which no look from the navigation pose clears: on the microduck it stopped the exploration (2026-12-16).
+  The navigator's clock leaves this look out too. Not tried on a robot yet.
 - **Goto without SLAM**: offered without a SLAM shadow, the goal in the navigator's odometry frame
   (`Goto::update_odometry`); Python offers goto with a SLAM shadow only.
 - **`config::parse`**: a config's text, for a daemon that carries its robot config in its binary.

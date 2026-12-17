@@ -43,7 +43,7 @@ use serde_json::{json, Value};
 use crate::clock;
 use crate::config::Config;
 use crate::controller::{self as ctl, CommandRecord, Controller, ControllerParams, CtrlState, Log};
-use crate::glance::{Glance, GlanceFrame};
+use crate::glance::{Glance, GlanceFrame, NoPath};
 use crate::interfaces::{self as itf, Camera, Mat4, Odometry, Robot};
 use crate::keyframes::KeyframeSelector;
 use crate::localization::OdometryLocalization;
@@ -1560,6 +1560,14 @@ pub fn run(
                 g.retries,
             ));
         }
+        // also glance when the explorer has no way forward; the navigator's clock leaves such a glance out, or its
+        // blocked timer would run out before it tries the corrected map
+        let mut no_path = robot
+            .head
+            .as_ref()
+            .filter(|h| h.glances() && h.glances_without_path())
+            .map(|_| NoPath::default());
+        let mut glance_from: Option<f64> = None;
         // zero velocity while the head glances
         let hold = NavOut::new(0.0, 0.0, 0.0, 0.0, "GLANCE", false);
         // [survey]: map standing still, and stop to look around now and then
@@ -1569,7 +1577,7 @@ pub fn run(
             .then(|| Survey::new(&cfg.survey, robot.head.as_deref_mut()));
         let mut survey_pending = false;
         let mut still = Still::default();
-        // seconds spent surveying: the navigator's clock leaves them out (survey.rs)
+        // seconds spent surveying (or in a no-path glance): the navigator's clock leaves them out (survey.rs)
         let (mut paused, mut pause_from): (f64, Option<f64>) = (0.0, None);
         let survey_hold = NavOut::new(0.0, 0.0, 0.0, 0.0, "SURVEY", false);
         let (mut t0, mut t_prev): (Option<f64>, Option<f64>) = (None, None);
@@ -1757,6 +1765,12 @@ pub fn run(
                         gl.retries
                     ));
                     gl.failed = false;
+                }
+            }
+            if g.is_none() {
+                if let Some(from) = glance_from.take() {
+                    paused += t - from;
+                    t_prev = None;
                 }
             }
             if g.is_none() && glance_pending {
@@ -2043,6 +2057,18 @@ pub fn run(
             if out.blind_stop && matches!(ctrl.state(), CtrlState::Starting | CtrlState::Driving) {
                 if let (Some(gl), Some(head)) = (glance.as_mut(), robot.head.as_mut()) {
                     gl.begin(head.as_mut(), t, pose, false); // stopped by a never-seen blind zone: look at it
+                }
+            }
+            if let (Some(np), Some(gl), Some(head)) = (no_path.as_mut(), glance.as_mut(), robot.head.as_mut())
+            {
+                if ctrl.state() != CtrlState::Driving {
+                    *np = NoPath::default();
+                } else if np.update(t - paused, &out.state, out.v_req, out.w_req)
+                    && gl.begin(head.as_mut(), t, pose, false)
+                {
+                    log("no way forward: a look down");
+                    glance_from = Some(t);
+                    *np = NoPath::default();
                 }
             }
             t0.get_or_insert(t);

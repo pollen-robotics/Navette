@@ -23,6 +23,28 @@ enum Phase {
     Up,
 }
 
+/// The explorer must have stood this long (s) without a way forward before a glance: longer than one bad look,
+/// shorter than the planner's own patience (`[explore] blocked_s`).
+pub const NO_PATH_S: f64 = 1.0;
+
+/// No way forward ([`Head::glances_without_path`]): the explorer drives (DRIVE), yet asks for neither speed nor
+/// turn. It faces its goal and every arc is refused, by the scan or by the map.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoPath {
+    since: Option<f64>,
+}
+
+impl NoPath {
+    /// One navigator step; true once it has lasted [`NO_PATH_S`].
+    pub fn update(&mut self, t: f64, state: &str, v_req: f64, w_req: f64) -> bool {
+        if state != "DRIVE" || v_req != 0.0 || w_req != 0.0 {
+            self.since = None;
+            return false;
+        }
+        t - *self.since.get_or_insert(t) >= NO_PATH_S
+    }
+}
+
 /// Head glance down at the camera's blind zone, robot holding still: head down, settle, n_frames frames
 /// into the map (Navigator observe), head back, settle. See glance.py.
 #[derive(Clone, Debug)]
