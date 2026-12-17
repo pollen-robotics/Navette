@@ -180,6 +180,11 @@ inputs the prototype handled unsafely, and on purpose:
     map does not explain it (`blind_known`, asked before the frame goes in), the collision monitor's own rule.
     On 512 of the 1405 steps without an admissible arc, that rule allowed some. The collision monitor is
     unchanged and stays the safety layer.
+  - `no_floor_at_obstacle` (`[safety]`, `SafetyParams`; `collision_monitor.rs`, for the arcs and the collision
+    monitor alike): a sector filled by an obstacle has no floor pixel, so its free distance is 0. Where the
+    clearance radius does not replace it (explained by the map, or near flag dropped by the persistence filter),
+    that put a point on the robot and refused every arc. On: the sector is at its obstacle distance. It also
+    lets `blind_stop` fire for such sectors. Off everywhere until tried on a robot.
   - Latched turns in place (`controller/dwa.rs`, `frontier_explore.rs`): `spin_flip_deg` > 0 keeps the
     direction a turn in place (SPIN, rotate-in-place, recovery) started with until it ends, reversing only if
     the goal heading moved more than that since (or on an overshoot); the prototype took sign(goal - heading)

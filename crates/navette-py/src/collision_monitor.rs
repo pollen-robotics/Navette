@@ -21,6 +21,8 @@ use crate::scan::PyScan;
 ///   reverse_max  m/s, allowed reverse speed (blind)
 ///   step         m, arc sampling
 ///   n_speeds     candidate speeds between 0 and the request
+///   no_floor_at_obstacle  a seen sector with no floor pixel (the obstacle fills it) is at its obstacle distance;
+///                false (the prototype's rule): at 0, on the robot, which refuses every arc
 /// Invalid values (step, decel or v_max <= 0, a negative length, n_speeds = 0, anything not finite) raise
 /// ValueError: here, and wherever the parameters are used, since the attributes can be set afterwards
 /// (step = 0 or decel = 0 would make the arc sampling endless).
@@ -36,6 +38,7 @@ pub struct PySafetyParams {
     reverse_max: f64,
     step: f64,
     n_speeds: usize,
+    no_floor_at_obstacle: bool,
 }
 
 impl PySafetyParams {
@@ -52,6 +55,7 @@ impl PySafetyParams {
             reverse_max: self.reverse_max,
             step: self.step,
             n_speeds: self.n_speeds,
+            no_floor_at_obstacle: self.no_floor_at_obstacle,
         };
         p.validate().map_err(param_err)?;
         Ok(p)
@@ -68,6 +72,7 @@ impl PySafetyParams {
             reverse_max: p.reverse_max,
             step: p.step,
             n_speeds: p.n_speeds,
+            no_floor_at_obstacle: p.no_floor_at_obstacle,
         }
     }
 }
@@ -76,7 +81,7 @@ impl PySafetyParams {
 impl PySafetyParams {
     #[new]
     #[pyo3(signature = (radius=0.13, margin=0.05, v_max=0.4, decel=0.5, latency=0.15, unseen_m=0.35,
-                        reverse_max=0.0, step=0.02, n_speeds=20))]
+                        reverse_max=0.0, step=0.02, n_speeds=20, no_floor_at_obstacle=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         radius: f64,
@@ -88,6 +93,7 @@ impl PySafetyParams {
         reverse_max: f64,
         step: f64,
         n_speeds: usize,
+        no_floor_at_obstacle: bool,
     ) -> PyResult<Self> {
         let p = Self {
             radius,
@@ -99,6 +105,7 @@ impl PySafetyParams {
             reverse_max,
             step,
             n_speeds,
+            no_floor_at_obstacle,
         };
         p.to_core()?;
         Ok(p)
@@ -107,7 +114,7 @@ impl PySafetyParams {
     fn __repr__(&self) -> String {
         format!(
             "SafetyParams(radius={:?}, margin={:?}, v_max={:?}, decel={:?}, latency={:?}, unseen_m={:?}, \
-             reverse_max={:?}, step={:?}, n_speeds={})",
+             reverse_max={:?}, step={:?}, n_speeds={}, no_floor_at_obstacle={})",
             self.radius,
             self.margin,
             self.v_max,
@@ -116,7 +123,12 @@ impl PySafetyParams {
             self.unseen_m,
             self.reverse_max,
             self.step,
-            self.n_speeds
+            self.n_speeds,
+            if self.no_floor_at_obstacle {
+                "True"
+            } else {
+                "False"
+            }
         )
     }
 }
@@ -147,20 +159,28 @@ pub(crate) fn sector_mask(
 /// near_m: where to put obstacles that run off the image bottom (`near`: the camera cannot see how close
 /// they are). None = at the closest visible point (optimistic); the collision monitor puts them at the
 /// clearance radius. near_mask: per-sector bool, only these near sectors get near_m (None = all).
+/// no_floor_at_obstacle: as in SafetyParams.
 #[pyfunction]
-#[pyo3(signature = (scan, unseen_m, near_m=None, near_mask=None))]
+#[pyo3(signature = (scan, unseen_m, near_m=None, near_mask=None, no_floor_at_obstacle=false))]
 fn boundary_points<'py>(
     py: Python<'py>,
     scan: PyRef<'py, PyScan>,
     unseen_m: f64,
     near_m: Option<f64>,
     near_mask: Option<PyReadonlyArray1<'py, bool>>,
+    no_floor_at_obstacle: bool,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
     let scan = scan.to_core(py)?;
     let near_mask = sector_mask(near_mask, scan.len(), "near_mask")?;
     rows_to_py(
         py,
-        &core::boundary_points(&scan, unseen_m, near_m, near_mask.as_deref()),
+        &core::boundary_points(
+            &scan,
+            unseen_m,
+            near_m,
+            near_mask.as_deref(),
+            no_floor_at_obstacle,
+        ),
     )
 }
 
