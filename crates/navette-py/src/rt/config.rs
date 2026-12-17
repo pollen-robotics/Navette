@@ -115,7 +115,7 @@ section!(PyBehaviour, Behaviour, "Behaviour", [default: String, forward_v: f64, 
     resume_margin: f64]);
 section!(PyTeleop, Teleop, "Teleop", [timeout_s: f64]);
 section!(PyControllerCfg, ControllerCfg, "ControllerCfg", [v_max: f64, w_max: f64, cmd_hz: f64,
-    start_timeout_s: f64]);
+    start_timeout_s: f64, idle_exit_s: f64, min_free_gb: f64]);
 section!(PyPage, Page, "Page", [port: i64, timeout_s: f64, preview_s: f64]);
 section!(PyGlance, Glance, "Glance", [n_frames: i64, settle_s: f64, cooldown_s: f64, moved_m: f64,
     turned_deg: f64, retries: i64]);

@@ -108,6 +108,10 @@ pub struct ControllerCfg {
     pub w_max: f64,
     pub cmd_hz: f64,
     pub start_timeout_s: f64,
+    /// s IDLE (no START since launch or since the last stop) after which the run ends; 0 = never
+    pub idle_exit_s: f64,
+    /// GB free on the run folder's disk below which the run stops the robot and ends; 0 = off
+    pub min_free_gb: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -363,6 +367,8 @@ const SECTIONS: [(&str, &[(&str, Kind)]); 11] = [
             ("w_max", Float),
             ("cmd_hz", Float),
             ("start_timeout_s", Float),
+            ("idle_exit_s", Float),
+            ("min_free_gb", Float),
         ],
     ),
     (
@@ -832,6 +838,8 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
             w_max: f(controller, "w_max"),
             cmd_hz: f(controller, "cmd_hz"),
             start_timeout_s: f(controller, "start_timeout_s"),
+            idle_exit_s: f(controller, "idle_exit_s"),
+            min_free_gb: f(controller, "min_free_gb"),
         },
         page: Page {
             port: i(page, "port"),

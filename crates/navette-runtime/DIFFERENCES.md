@@ -155,3 +155,8 @@ frames, published corrections, votes.json / refine.json, matches.csv (byte-equal
   build_landmarks, refine_agree, refine, locate, reloc_worker factory) and `ShadowCore::trim` (TRIM). A test
   helper's PlaceDB landmarks must have one row per XFeat keypoint (the Python saves a mismatched array as is;
   the npz writer refuses it).
+
+## Loop (`src/nav_loop.rs`): added since the port
+
+- `[controller] idle_exit_s` and `min_free_gb`: the run ends after that long IDLE, or when the disk is almost full
+  (a drive is stopped first). The legacy Python loop of `tests/equivalence/` reads the keys and ignores them.

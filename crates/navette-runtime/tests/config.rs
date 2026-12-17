@@ -56,6 +56,7 @@ fn test_reachy_poussah_values() {
         (0.15, 0.5, 20.0)
     );
     assert!(cfg.controller.start_timeout_s == 10.0 && cfg.perception.imu_max_age_s == 0.1);
+    assert!(cfg.controller.idle_exit_s == 1800.0 && cfg.controller.min_free_gb == 1.0);
     assert_eq!(
         (cfg.page.port, cfg.page.timeout_s, cfg.page.preview_s),
         (8090, 2.0, 2.0)

@@ -30,6 +30,7 @@ pub fn fake_config() -> Config {
     let mut cfg = config::load(robot_toml()).expect("robot config");
     cfg.camera.body_z = 0.35; // the fake camera's height
     cfg.page.timeout_s = 0.0; // no page in these tests
+    cfg.controller.min_free_gb = 0.0; // whatever this machine's disk (its own test turns it on)
     cfg.perception.up_g_s = 0.2;
     cfg
 }

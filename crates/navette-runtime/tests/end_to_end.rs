@@ -69,6 +69,7 @@ fn fake_config(stale_s: Option<f64>, page_timeout_s: f64) -> Config {
     let mut cfg = config::load(robot_toml()).unwrap();
     cfg.camera.body_z = 0.35; // the fake camera's height
     cfg.page.timeout_s = page_timeout_s;
+    cfg.controller.min_free_gb = 0.0; // whatever this machine's disk
     cfg.perception.up_g_s = 0.2;
     if let Some(s) = stale_s {
         cfg.perception.stale_s = s;
