@@ -518,6 +518,7 @@ fn test_reachy_config_gives_the_core_defaults_exactly() {
             step: 0.02,
             n_speeds: 20,
             no_floor_at_obstacle: false,
+            leave_close: false,
         }
     );
     assert!(p.frontier.clear == 0.18 && 0.18 == p.safety.radius + p.safety.margin && p.frontier.blind == 0.5);

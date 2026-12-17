@@ -123,7 +123,7 @@ def test_safety_params_is_a_plain_value():
     assert (q.latency, q.decel, q.radius) == (1.53, 0.64, 0.13)
     assert p == SafetyParams() and p != q
     assert repr(q) == ("SafetyParams(radius=0.13, margin=0.05, v_max=0.4, decel=0.64, latency=1.53, unseen_m=0.35, "
-                       "reverse_max=0.0, step=0.02, n_speeds=20, no_floor_at_obstacle=False)")
+                       "reverse_max=0.0, step=0.02, n_speeds=20, no_floor_at_obstacle=False, leave_close=False)")
     q.latency, q.decel, q.n_speeds = 0.15, 0.5, 20  # attributes are writable
     assert q == p
     q.reverse_max = 0.1

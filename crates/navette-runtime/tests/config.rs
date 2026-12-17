@@ -47,10 +47,10 @@ fn test_reachy_poussah_values() {
         (p.unseen_m, p.reverse_max, p.step, p.n_speeds),
         (0.35, 0.0, 0.02, 20)
     );
-    assert!(!p.no_floor_at_obstacle); // off until tried on the robot
+    assert!(!p.no_floor_at_obstacle && !p.leave_close); // off until tried on the robot
     let mut on = cfg.clone();
-    on.safety.no_floor_at_obstacle = true;
-    assert!(on.safety_params().no_floor_at_obstacle);
+    (on.safety.no_floor_at_obstacle, on.safety.leave_close) = (true, true);
+    assert!(on.safety_params().no_floor_at_obstacle && on.safety_params().leave_close);
     assert_eq!(
         (cfg.controller.v_max, cfg.controller.w_max, cfg.controller.cmd_hz),
         (0.15, 0.5, 20.0)
@@ -240,6 +240,11 @@ const BAD: &[(&str, &str, &str)] = &[
         r"^no_floor_at_obstacle = false$",
         "no_floor_at_obstacle = 0",
         r"\[safety\] no_floor_at_obstacle = 0: expected bool",
+    ),
+    (
+        r"^leave_close = false$",
+        "leave_close = 0",
+        r"\[safety\] leave_close = 0: expected bool",
     ),
     (
         r"^blocked_progress = true$",

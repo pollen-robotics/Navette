@@ -23,6 +23,8 @@ use crate::scan::PyScan;
 ///   n_speeds     candidate speeds between 0 and the request
 ///   no_floor_at_obstacle  a seen sector with no floor pixel (the obstacle fills it) is at its obstacle distance;
 ///                false (the prototype's rule): at 0, on the robot, which refuses every arc
+///   leave_close  a point already inside radius + margin refuses only the arcs that come nearer to it, and the
+///                arc controller turns to a heading that leads away; false (the prototype's rule): every arc
 /// Invalid values (step, decel or v_max <= 0, a negative length, n_speeds = 0, anything not finite) raise
 /// ValueError: here, and wherever the parameters are used, since the attributes can be set afterwards
 /// (step = 0 or decel = 0 would make the arc sampling endless).
@@ -39,6 +41,7 @@ pub struct PySafetyParams {
     step: f64,
     n_speeds: usize,
     no_floor_at_obstacle: bool,
+    leave_close: bool,
 }
 
 impl PySafetyParams {
@@ -56,6 +59,7 @@ impl PySafetyParams {
             step: self.step,
             n_speeds: self.n_speeds,
             no_floor_at_obstacle: self.no_floor_at_obstacle,
+            leave_close: self.leave_close,
         };
         p.validate().map_err(param_err)?;
         Ok(p)
@@ -73,7 +77,17 @@ impl PySafetyParams {
             step: p.step,
             n_speeds: p.n_speeds,
             no_floor_at_obstacle: p.no_floor_at_obstacle,
+            leave_close: p.leave_close,
         }
+    }
+}
+
+/// A bool as Python writes it.
+fn py_bool(b: bool) -> &'static str {
+    if b {
+        "True"
+    } else {
+        "False"
     }
 }
 
@@ -81,7 +95,7 @@ impl PySafetyParams {
 impl PySafetyParams {
     #[new]
     #[pyo3(signature = (radius=0.13, margin=0.05, v_max=0.4, decel=0.5, latency=0.15, unseen_m=0.35,
-                        reverse_max=0.0, step=0.02, n_speeds=20, no_floor_at_obstacle=false))]
+                        reverse_max=0.0, step=0.02, n_speeds=20, no_floor_at_obstacle=false, leave_close=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         radius: f64,
@@ -94,6 +108,7 @@ impl PySafetyParams {
         step: f64,
         n_speeds: usize,
         no_floor_at_obstacle: bool,
+        leave_close: bool,
     ) -> PyResult<Self> {
         let p = Self {
             radius,
@@ -106,6 +121,7 @@ impl PySafetyParams {
             step,
             n_speeds,
             no_floor_at_obstacle,
+            leave_close,
         };
         p.to_core()?;
         Ok(p)
@@ -114,7 +130,7 @@ impl PySafetyParams {
     fn __repr__(&self) -> String {
         format!(
             "SafetyParams(radius={:?}, margin={:?}, v_max={:?}, decel={:?}, latency={:?}, unseen_m={:?}, \
-             reverse_max={:?}, step={:?}, n_speeds={}, no_floor_at_obstacle={})",
+             reverse_max={:?}, step={:?}, n_speeds={}, no_floor_at_obstacle={}, leave_close={})",
             self.radius,
             self.margin,
             self.v_max,
@@ -124,11 +140,8 @@ impl PySafetyParams {
             self.reverse_max,
             self.step,
             self.n_speeds,
-            if self.no_floor_at_obstacle {
-                "True"
-            } else {
-                "False"
-            }
+            py_bool(self.no_floor_at_obstacle),
+            py_bool(self.leave_close)
         )
     }
 }

@@ -33,6 +33,11 @@ n_speeds = 20
 # bearing, true gave an arc on 322 of them. Off until tried on the robot with a box in front of a mapped wall: the
 # robot may then come closer to something new standing there.
 no_floor_at_obstacle = false
+# Something already closer than footprint radius + margin (the robot turned or drifted next to it) refuses every
+# forward arc, even one that leads away: a robot that cannot reverse stays there. true: it refuses only the arcs that
+# come nearer, and without an arc the robot turns to a heading that leads away. Seen on a biped (Ducky) beside a
+# shoe. Off until tried on this robot.
+leave_close = false
 
 [perception]
 # Age of a navigator output = capture-to-output latency + up to one step period. Measured on the CM4, explore

@@ -11,6 +11,8 @@
 //!    toward the goal and away from obstacles, and slows down where it is tight.
 //! 3. BLOCKED  no admissible arc, or no motion, for `blocked_s`: the goal source is told
 //!    ([`GoalSource::on_blocked`]), asked for a goal again, and the robot turns to it.
+//! 4. LEAVE    with `SafetyParams::leave_close`: no admissible arc and something inside the clearance: the
+//!    nearest heading that leads away from it replaces the goal until the robot is clear of it by `margin` more.
 //!
 //! Numerics follow the Python prototype: candidates in the same order (v, then w as numpy's linspace) and a
 //! strictly better score to replace the best, so the same arc wins ties.
@@ -19,7 +21,7 @@ use std::f64::consts::{PI, TAU};
 
 use crate::collision_monitor::{boundary_points, free_arc_lengths, stopping_distance, SafetyParams};
 use crate::controller::State;
-use crate::geometry::{wrap_angle, Pose2};
+use crate::geometry::{wrap_angle, Point2, Pose2};
 use crate::occupancy_grid::OccupancyGrid;
 use crate::params::{self, ParamError};
 use crate::scan::Scan;
@@ -271,6 +273,30 @@ pub(crate) fn spin_rate(p: &ExploreParams, left: f64) -> f64 {
     }
 }
 
+/// With something inside the clearance: the smallest turn (rad, the goal's side `err` first) after which the robot
+/// can drive straight at its slowest speed and stop, also if the turn ends `spin_done_deg` off. None: nothing that
+/// close, or no such heading.
+fn leave_heading(pts: &[Point2], p: &ExploreParams, s: &SafetyParams, err: f64) -> Option<f64> {
+    if !pts.iter().any(|q| q[0].hypot(q[1]) < s.clearance()) {
+        return None;
+    }
+    let slowest = p.v_set.iter().copied().fold(f64::INFINITY, f64::min);
+    let need = stopping_distance(slowest, s).max(s.step);
+    let free = |a: f64| {
+        let (sin, cos) = a.sin_cos();
+        let turned: Vec<Point2> = pts
+            .iter()
+            .map(|q| [q[0] * cos + q[1] * sin, q[1] * cos - q[0] * sin])
+            .collect();
+        free_arc_lengths(&turned, &[0.0], s, need)[0] >= need
+    };
+    let (side, done) = (1f64.copysign(err), p.spin_done_deg.to_radians());
+    (1..=36)
+        .flat_map(|i| [side, -side].map(|dir| dir * (5.0 * i as f64).to_radians()))
+        .filter(|a| a.abs() > done)
+        .find(|&a| free(a) && free(a - done) && free(a + done))
+}
+
 /// See the module documentation. One controller per robot; call [`ArcController::step`] once per frame.
 #[derive(Clone, Debug)]
 pub struct ArcController {
@@ -288,6 +314,9 @@ pub struct ArcController {
     pub progress: Option<(f64, Pose2)>,
     /// Blocks so far (recoveries started), for logs and tests.
     pub blocks: u32,
+    /// With `SafetyParams::leave_close`: the heading (fixed frame, rad) under way to get clear of something inside
+    /// the clearance; it stands for the goal. None: following the goal source.
+    pub leave: Option<f64>,
 }
 
 impl ArcController {
@@ -304,6 +333,7 @@ impl ArcController {
             turn: None,
             progress: None,
             blocks: 0,
+            leave: None,
         })
     }
 
@@ -325,6 +355,15 @@ impl ArcController {
         near_known: Option<&[bool]>,
     ) -> (f64, f64) {
         let goal = goals.choose_goal(t, pose, grid);
+        if self.leave.is_some() {
+            // clear of it: the goal source again, also if the turn away is not over
+            let reach = self.safety.clearance() + self.safety.margin;
+            let seen = scan.is_some_and(|sc| (0..sc.len()).any(|k| sc.seen[k] && sc.obstacle[k] < reach));
+            if !seen && grid.obstacle_points(pose, reach).is_empty() {
+                (self.leave, self.turn, self.state) = (None, None, State::Drive);
+            }
+        }
+        let goal = self.leave.unwrap_or(goal);
         self.goal = Some(goal);
         let (p, s) = (&self.params, &self.safety);
         if p.blocked_progress {
@@ -370,6 +409,8 @@ impl ArcController {
                 s.no_floor_at_obstacle,
             )
         });
+        // the boundary of the sectors out of view (one point per sector, at unseen_m) is no obstacle
+        let in_view: Vec<bool> = scan.map_or_else(Vec::new, |sc| sc.seen.clone());
         pts.extend(grid.obstacle_points(pose, MAP_RANGE_M));
         let cand: Vec<(f64, f64)> = p
             .v_set
@@ -391,6 +432,21 @@ impl ArcController {
                 (best, best_score) = (Some((v, w)), score);
             }
         }
+        if best.is_none() && s.leave_close {
+            // a turn brings the way out into view, where the arcs and the collision monitor check it as any other
+            let solid: Vec<Point2> = pts
+                .iter()
+                .enumerate()
+                .filter(|&(k, _)| in_view.get(k) != Some(&false))
+                .map(|(_, &q)| q)
+                .collect();
+            if let Some(a) = leave_heading(&solid, p, s, err) {
+                let goal = wrap_angle(pose.theta + a);
+                (self.leave, self.goal) = (Some(goal), Some(goal));
+                (self.state, self.blocked_since, self.turn) = (State::Spin, None, None);
+                return turn(p, &mut self.turn, goal, a, 1f64.copysign(a));
+            }
+        }
         if best.is_none() && p.rotate_in_place && err_end.abs() > p.spin_done_deg.to_radians() {
             // Turning in place is always safe for a round robot. It is progress toward the goal, so it does
             // not count as blocked; once facing the goal with still no arc, it does.
@@ -407,6 +463,7 @@ impl ArcController {
         if self.blocked_since.is_some_and(|since| t - since > p.blocked_s) {
             // this way is blocked: pick another goal and turn to it
             self.blocks += 1;
+            self.leave = None;
             goals.on_blocked(t, pose);
             self.blocked_since = None;
             if p.blocked_progress {
@@ -680,6 +737,115 @@ mod tests {
         };
         assert_eq!(run(false), (0.0, 0.0));
         assert!(run(true).0 > 0.0);
+    }
+
+    /// 30 s of a perfect robot heading for +x, with a shoe (a 4 cm disk) at `shoe`, in the map from the start; the
+    /// camera sees 55 deg each side, so a turn away loses it.
+    /// Returns the final pose, the distance to the shoe (start, closest) and the turn reversals.
+    fn beside_a_shoe(leave_close: bool, shoe: Point2) -> (Pose2, f64, f64, usize) {
+        let safety = SafetyParams {
+            leave_close,
+            ..Default::default()
+        };
+        let mut c = ArcController::new(ExploreParams::default(), safety).unwrap();
+        let mut grid = OccupancyGrid::new(OccupancyGridParams::default()).unwrap();
+        let gap = |p: Pose2| (shoe[0] - p.x).hypot(shoe[1] - p.y) - 0.04;
+        let view = |p: Pose2, fov: f64| {
+            let d = gap(p) + 0.04;
+            let at = (shoe[1] - p.y).atan2(shoe[0] - p.x) - p.theta;
+            let half = (0.04 / d).min(1.0).asin();
+            let mut sc = scan(
+                |b| {
+                    if b.abs() < fov && wrap_angle(b.to_radians() - at).abs() <= half {
+                        d - 0.04
+                    } else {
+                        f64::INFINITY
+                    }
+                },
+                fov,
+                0.0,
+            );
+            for k in 0..sc.len() {
+                sc.floor[k] = if sc.seen[k] { sc.obstacle[k].min(2.5) } else { 0.0 };
+            }
+            sc
+        };
+        for k in 0..5 {
+            grid.update(k as f64, HERE, &view(HERE, 181.0), None, 0.3, None, true);
+        }
+        let (mut pose, mut v, mut w) = (HERE, 0.0, 0.0);
+        let (start, mut closest, mut flips) = (gap(pose), gap(pose), 0);
+        for k in 0..300 {
+            let (sc, w0) = (view(pose, 55.0), w);
+            let t = k as f64 * 0.1;
+            (v, w) = c.step(&mut FixedGoal(0.0), t, pose, Some(&sc), &grid, v, w, None);
+            flips += usize::from(v == 0.0 && w * w0 < 0.0);
+            let map = grid.obstacle_points(pose, 1.5);
+            v = crate::collision_monitor::safe_command(v, w, &sc, &safety, Some(&map), None).0;
+            pose.theta += w * 0.1;
+            pose.x += v * 0.1 * pose.theta.cos();
+            pose.y += v * 0.1 * pose.theta.sin();
+            closest = closest.min(gap(pose));
+        }
+        (pose, start, closest, flips)
+    }
+
+    #[test]
+    fn leave_close_gets_away_from_a_shoe_and_goes_on() {
+        // ahead on the right, ahead on the left, straight ahead, beside
+        for shoe in [[0.13, -0.14], [0.13, 0.14], [0.2, 0.0], [0.0, -0.19]] {
+            let (stuck, ..) = beside_a_shoe(false, shoe);
+            assert!(
+                stuck.x.hypot(stuck.y) < 1e-9,
+                "off: it never leaves {shoe:?}, {stuck:?}"
+            );
+            let (end, start, closest, flips) = beside_a_shoe(true, shoe);
+            assert!(end.x > 1.0, "{shoe:?}: goes on past it, {end:?}");
+            assert!(closest > start - 0.005, "{shoe:?}: {start} -> {closest}");
+            assert!(flips <= 2, "{shoe:?}: {flips} reversals");
+        }
+    }
+
+    #[test]
+    fn leave_close_changes_nothing_when_nothing_is_too_close() {
+        for shoe in [[0.6, 0.05], [1.0, -0.2], [0.3, 0.4]] {
+            assert_eq!(beside_a_shoe(true, shoe), beside_a_shoe(false, shoe));
+        }
+    }
+
+    #[test]
+    fn leave_close_ends_as_soon_as_the_robot_is_clear() {
+        let safety = SafetyParams {
+            leave_close: true,
+            ..Default::default()
+        };
+        let mut c = ArcController::new(ExploreParams::default(), safety).unwrap();
+        let grid = OccupancyGrid::new(OccupancyGridParams::default()).unwrap();
+        let mut go =
+            |t: f64, sc: &Scan| c.step(&mut FixedGoal(0.0), t, HERE, Some(sc), &grid, 0.0, 0.0, None);
+        let close = scan(|b| if b.abs() < 20.0 { 0.15 } else { f64::INFINITY }, 55.0, 0.0);
+        let (v, w) = go(0.0, &close);
+        assert!(v == 0.0 && w != 0.0, "turns away");
+        // moved out of reach before the turn ended: on toward the goal at once
+        assert_eq!(go(0.1, &scan(|_| f64::INFINITY, 55.0, 0.0)), (0.3, 0.0));
+        assert_eq!(c.leave, None);
+    }
+
+    #[test]
+    fn leave_close_stays_put_when_closed_in() {
+        // obstacles all round, inside the clearance: no heading leads away
+        let sc = scan(|_| 0.12, 181.0, 0.0);
+        let safety = SafetyParams {
+            leave_close: true,
+            ..Default::default()
+        };
+        let mut c = ArcController::new(ExploreParams::default(), safety).unwrap();
+        let grid = OccupancyGrid::new(OccupancyGridParams::default()).unwrap();
+        for k in 0..50 {
+            let t = k as f64 * 0.1;
+            let (v, _) = c.step(&mut FixedGoal(0.0), t, HERE, Some(&sc), &grid, 0.0, 0.0, None);
+            assert_eq!((v, c.leave), (0.0, None));
+        }
     }
 
     /// Goal headings (deg) given one per step, the last one repeated.

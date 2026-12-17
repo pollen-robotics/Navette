@@ -23,6 +23,9 @@
 //!     The camera's blind zone just in front of the robot (below the image) is otherwise taken as free: it
 //!     was in view a moment before when driving forward. After turning in place it was not: the occupancy
 //!     grid is what covers it.
+//!   - Too close already: a point inside the clearance refuses every arc, even one leading away from it, and a
+//!     robot that cannot reverse is stuck there. With `leave_close` such a point refuses only the arcs that bring
+//!     the robot nearer to it (off by default: the prototype's rule).
 //!   - Reverse: no camera behind, so v < 0 is capped at `reverse_max` (0 by default).
 //!
 //! Numerics follow the Python prototype, so that the same request gives the same candidate speed: arc
@@ -68,6 +71,9 @@ pub struct SafetyParams {
     /// A seen sector without any floor pixel (the obstacle fills it) is at its obstacle distance, not at 0: see
     /// [`boundary_points`]. False: the prototype's rule.
     pub no_floor_at_obstacle: bool,
+    /// A point already inside the clearance refuses only the arcs that come nearer to it, and the arc controller
+    /// turns to a heading that leads away when it has no arc. False: it refuses every arc (the prototype's rule).
+    pub leave_close: bool,
 }
 
 impl Default for SafetyParams {
@@ -83,6 +89,7 @@ impl Default for SafetyParams {
             step: 0.02,
             n_speeds: 20,
             no_floor_at_obstacle: false,
+            leave_close: false,
         }
     }
 }
@@ -188,6 +195,8 @@ fn n_samples(step: f64, s_max: f64) -> usize {
 struct Points {
     x: Vec<f64>,
     y: Vec<f64>,
+    /// With `leave_close`: the points inside the clearance, and their squared distance now. Empty otherwise.
+    close: Vec<(Point2, f64)>,
 }
 
 impl Points {
@@ -195,13 +204,18 @@ impl Points {
         Self {
             x: Vec::with_capacity(n),
             y: Vec::with_capacity(n),
+            close: Vec::new(),
         }
     }
 
     /// Add the points within `reach` of the origin; farther ones (and NaN ones) cannot be hit.
-    fn extend_within(&mut self, points: &[Point2], reach: f64) {
+    fn extend_within(&mut self, points: &[Point2], reach: f64, sp: &SafetyParams) {
         for p in points {
-            if p[0].hypot(p[1]) <= reach {
+            let d = p[0].hypot(p[1]);
+            // a point within one step of the centre has no side to leave by: it keeps the full clearance
+            if sp.leave_close && d > sp.step && d < sp.clearance() {
+                self.close.push((*p, p[0] * p[0] + p[1] * p[1]));
+            } else if d <= reach {
                 self.x.push(p[0]);
                 self.y.push(p[1]);
             }
@@ -222,6 +236,10 @@ impl Points {
                 let (dx, dy) = (cx - x, cy - y);
                 any |= hit(dx * dx + dy * dy);
             }
+            for &([x, y], now) in &self.close {
+                let (dx, dy) = (cx - x, cy - y);
+                any |= dx * dx + dy * dy < now;
+            }
             if any {
                 return Some(s - step);
             }
@@ -237,7 +255,7 @@ pub fn free_arc_length(points: &[Point2], curv: f64, p: &SafetyParams, s_max: Op
     let s_max = s_max.unwrap_or_else(|| p.lookahead());
     let clear = p.clearance();
     let mut pts = Points::with_capacity(points.len());
-    pts.extend_within(points, f64::INFINITY);
+    pts.extend_within(points, f64::INFINITY, p);
     // the prototype's single-arc function compares the distance itself; the batch one, its square
     pts.free_length(curv, p.step, n_samples(p.step, s_max), |d2| d2.sqrt() < clear)
         .unwrap_or(s_max)
@@ -249,7 +267,7 @@ pub fn free_arc_length(points: &[Point2], curv: f64, p: &SafetyParams, s_max: Op
 pub fn free_arc_lengths(points: &[Point2], curvs: &[f64], p: &SafetyParams, s_max: f64) -> Vec<f64> {
     let clear = p.clearance();
     let mut pts = Points::with_capacity(points.len());
-    pts.extend_within(points, s_max + clear + p.step);
+    pts.extend_within(points, s_max + clear + p.step, p);
     let (n, clear2) = (n_samples(p.step, s_max), clear * clear);
     curvs
         .iter()
@@ -291,8 +309,8 @@ pub fn safe_command(
     let s_max = p.lookahead();
     let extra = extra_points.unwrap_or(&[]);
     let mut pts = Points::with_capacity(boundary.len() + extra.len());
-    pts.extend_within(&boundary, s_max + clear + p.step);
-    pts.extend_within(extra, s_max + clear + p.step);
+    pts.extend_within(&boundary, s_max + clear + p.step, p);
+    pts.extend_within(extra, s_max + clear + p.step, p);
     let (n, clear2) = (n_samples(p.step, s_max), clear * clear);
 
     // Candidate speeds, largest first: i * dv + start, as numpy's linspace computes them.
@@ -566,6 +584,36 @@ mod tests {
         // an obstacle inside the clearance is still refused
         wall.obstacle = wall.obstacle.iter().map(|_| 0.1).collect();
         assert_eq!(v(&wall, &on, None, &known), 0.0);
+    }
+
+    #[test]
+    fn leave_close_refuses_only_the_arcs_that_come_nearer() {
+        let off = SafetyParams::default(); // clearance 0.18
+        let on = SafetyParams {
+            leave_close: true,
+            ..off
+        };
+        let free = |at: Point2, curv: f64, p: &SafetyParams| free_arc_lengths(&[at], &[curv], p, 0.6)[0];
+        // behind, beside, ahead on the right
+        for (at, straight) in [([-0.1, -0.1], 0.6), ([0.0, -0.15], 0.6), ([0.1, -0.1], 0.0)] {
+            assert_eq!(free(at, 0.0, &off), 0.0);
+            assert_eq!(free(at, 0.0, &on), straight);
+            assert_eq!(free_arc_length(&[at], 0.0, &on, Some(0.6)), straight);
+        }
+        // beside: a curve tight enough to come nearer (radius < 0.15) is refused, the same one away is not
+        assert_eq!(free([0.0, -0.15], -10.0, &on), 0.0);
+        assert_eq!(free([0.0, -0.15], 10.0, &on), 0.6);
+        // on the robot's centre: no way to tell which side it is on
+        assert_eq!(free([0.0, 0.0], 0.0, &on), 0.0);
+        // leaving one obstacle does not excuse another
+        assert!(free_arc_lengths(&[[-0.1, 0.0], [0.4, 0.0]], &[0.0], &on, 0.6)[0] < 0.25);
+        // outside the clearance nothing changes
+        assert_eq!(free([0.5, 0.0], 0.0, &on), free([0.5, 0.0], 0.0, &off));
+        // the collision monitor applies the same rule
+        let sc = scan(|_| 2.5, 38.0);
+        let v = |at: Point2, p: &SafetyParams| safe_command(0.15, 0.0, &sc, p, Some(&[at]), None).0;
+        assert_eq!((v([-0.1, -0.1], &off), v([-0.1, -0.1], &on)), (0.0, 0.15));
+        assert_eq!(v([0.1, -0.1], &on), 0.0);
     }
 
     #[test]

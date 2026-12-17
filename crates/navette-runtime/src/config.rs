@@ -50,6 +50,9 @@ pub struct Safety {
     /// A bearing filled by an obstacle (no floor pixel) counts at the obstacle's distance; false: at 0, which
     /// refuses every arc (the core default).
     pub no_floor_at_obstacle: bool,
+    /// Something already inside radius + margin refuses only the arcs that come nearer to it, and without an arc
+    /// the robot turns to a heading that leads away; false: it refuses every arc (the core default).
+    pub leave_close: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -263,6 +266,7 @@ impl Config {
             step: s.step,
             n_speeds: s.n_speeds as usize,
             no_floor_at_obstacle: s.no_floor_at_obstacle,
+            leave_close: s.leave_close,
         }
     }
 
@@ -330,6 +334,7 @@ const SECTIONS: [(&str, &[(&str, Kind)]); 11] = [
             ("step", Float),
             ("n_speeds", Int),
             ("no_floor_at_obstacle", Bool),
+            ("leave_close", Bool),
         ],
     ),
     (
@@ -835,6 +840,7 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
             step: f(safety, "step"),
             n_speeds: i(safety, "n_speeds"),
             no_floor_at_obstacle: b(safety, "no_floor_at_obstacle"),
+            leave_close: b(safety, "leave_close"),
         },
         perception: Perception {
             stale_s: f(perception, "stale_s"),
