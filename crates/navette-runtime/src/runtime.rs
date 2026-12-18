@@ -94,6 +94,9 @@ pub struct Options {
     /// The attitude filter, for a robot whose chip already computes its orientation (the embedding program
     /// passes it; no config key). None: `default_up_filter`.
     pub up_filter: Option<SharedMakeFilter>,
+    /// [`RunArgs::keep_map_without_slam`]: a START keeps the map without a SLAM shadow (the embedding
+    /// program passes it; no config key). False: an empty map at each START without one.
+    pub keep_map_without_slam: bool,
 }
 
 impl Options {
@@ -117,6 +120,7 @@ impl Options {
             page_timeout_s: None,
             log: None,
             up_filter: None,
+            keep_map_without_slam: false,
         }
     }
 }
@@ -473,6 +477,7 @@ impl Runtime {
             session: options.session.clone(),
             keyframes,
             slam,
+            keep_map_without_slam: options.keep_map_without_slam,
             ..Default::default()
         };
         let thread = thread::Builder::new()

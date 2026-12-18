@@ -27,6 +27,7 @@ SLAM is bound: `slam/*` and the shadow (`runtime/slam_shadow.py`, `slam_live.py`
 Additive API only (navd builds on this crate): `Nav::{with_grid, with_grid_mut, frontier_vec, path_vec}` (the loop
 reads the map through them, so a navigator behind a lock can lend it), `nav_loop::{grid_map, grid_map_mut,
 run_modes_with}`, `RunArgs::{on_view, keyframes_shared, goto_without_slam}` (default true: the Rust behaviour),
+`RunArgs::keep_map_without_slam` and `Options::keep_map_without_slam` (default false: Python's behaviour),
 `replay::replay_with` (a per-step hook), `slam::shadow::{Chunk::as_map_with, Chunk::places_with,
 ShadowCore::placement_with, SlamShadow::clear_relocalising}`, `slam::live::Live::{job_serial, rebuild_running}`,
 `slam::view::SlamView::px` made public, `Controller::{set_page_timeout_s, page_timeout}`, accessors on the

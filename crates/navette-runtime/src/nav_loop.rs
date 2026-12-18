@@ -1324,6 +1324,10 @@ pub struct RunArgs {
     /// The page offers goto without a SLAM shadow (the goal in the odometry frame; Rust only). False: as
     /// Python, goto only with a shadow.
     pub goto_without_slam: bool,
+    /// A goto or explore START keeps the map without a SLAM shadow too (one odometry frame for the whole
+    /// session; Rust only). False: as Python, without a shadow every START begins with an empty map. Robot
+    /// Microduck, 2026-12-17: no SLAM, and a goto after exploring set off with nothing of what it had seen.
+    pub keep_map_without_slam: bool,
 }
 
 /// [`RunArgs::on_view`].
@@ -1348,6 +1352,7 @@ impl Default for RunArgs {
             on_view: None,
             keyframes_shared: None,
             goto_without_slam: true,
+            keep_map_without_slam: false,
         }
     }
 }
@@ -1422,6 +1427,7 @@ pub fn run(
         mut on_view,
         keyframes_shared,
         goto_without_slam,
+        keep_map_without_slam,
     } = args;
     let base = robot.base.clone();
     let mut fs = free_space(robot.camera.as_ref()).map_err(RunError::Setup)?;
@@ -1676,14 +1682,16 @@ pub fn run(
             // race with no defined outcome). One read per frame here: the same value whenever no START lands
             // within the frame's few lines, which is always the case in a deterministic run.
             let ctrl_run = ctrl.run();
-            // START (below): the new navigator keeps the map in the same SLAM chunk (goto, explore), else empty
+            // START (below): the new navigator keeps the map in the same SLAM chunk (goto, explore), or without
+            // a SLAM shadow when the embedding program asks (keep_map_without_slam), else empty
             let keep = {
                 let b = locked(&status).behaviour.clone();
                 ctrl_run != nav_run
                     && (b == "goto" || b == "explore")
-                    && slam
-                        .as_ref()
-                        .is_some_and(|s| Some(locked(s).chunk_id()) == nav_chunk)
+                    && match slam.as_ref() {
+                        Some(s) => Some(locked(s).chunk_id()) == nav_chunk,
+                        None => keep_map_without_slam,
+                    }
             };
             if let Some(l) = live.as_mut() {
                 if ctrl_run != nav_run {

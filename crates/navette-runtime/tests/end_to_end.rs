@@ -189,6 +189,8 @@ struct LiveOpts {
     pitch_down_deg: f64,
     /// the robot's head (the fake robot has none)
     head: Option<Box<dyn Head>>,
+    /// RunArgs::keep_map_without_slam
+    keep_map_without_slam: bool,
 }
 
 impl Default for LiveOpts {
@@ -198,6 +200,7 @@ impl Default for LiveOpts {
             patch: None,
             pitch_down_deg: 20.0,
             head: None,
+            keep_map_without_slam: false,
         }
     }
 }
@@ -232,6 +235,7 @@ impl Live {
         let mut robot = fake.robot();
         robot.head = o.head;
         let behaviour = o.behaviour.to_owned();
+        let keep_map_without_slam = o.keep_map_without_slam;
         let forward_v = cfg.behaviour.forward_v;
         // loop.default_navigator: a bad parameter fails here, before the loop starts
         let _ = nav_loop::default_navigator(&cfg, &behaviour, forward_v).expect("navigator parameters");
@@ -261,6 +265,7 @@ impl Live {
                     *status2.lock().unwrap() = Some(status)
                 })),
                 log: Arc::new(move |m: &str| logs2.lock().unwrap().push(m.to_owned())),
+                keep_map_without_slam,
                 ..Default::default()
             };
             nav_loop::run(
@@ -1078,6 +1083,57 @@ fn test_explore_turns_by_half_between_its_two_sweeps() {
         !r.logs().iter().any(|m| m.contains("looking from there")),
         "{:?}",
         r.logs()
+    );
+}
+
+/// Explore, STOP, then a goto START, without a SLAM shadow: the goto's navigator begins with what the
+/// exploration mapped only when the embedding program asks (keep_map_without_slam), else with an empty map.
+fn explore_then_goto(keep: bool) -> (usize, usize, Vec<String>) {
+    let world = realtime(Some(room()), None);
+    let opts = LiveOpts {
+        keep_map_without_slam: keep,
+        ..Default::default()
+    };
+    let r = Live::new(&tmp_dir("e2e-keep-map"), &world, fake_config(None, 0.0), opts);
+    r.start();
+    sleep(3.0); // exploring
+    let explored = read(&r.nav(), |n| free_cells(n.grid()));
+    let ctrl = r.ctrl();
+    r.fake.stop("button");
+    r.wait(|| ctrl.state() == CtrlState::Idle, "IDLE after STOP", 10.0);
+    r.with_status(|st| {
+        st.goal = Some([0.3, 0.0, 0.0]);
+        st.behaviour = "goto".into();
+    });
+    let made = r.navs.lock().unwrap().len(); // one at the loop's start, one per START
+    r.start();
+    r.wait(
+        || r.navs.lock().unwrap().len() == made + 1,
+        "the goto's navigator",
+        10.0,
+    );
+    let at_goto = read(&r.nav(), |n| free_cells(n.grid()));
+    r.end();
+    (explored, at_goto, r.logs())
+}
+
+#[test]
+fn test_a_goto_after_exploring_keeps_the_map_only_when_asked() {
+    let (explored, at_goto, logs) = explore_then_goto(true);
+    assert!(explored > 400, "{explored}");
+    assert!(at_goto >= explored, "{at_goto} < {explored}");
+    assert!(
+        logs.iter()
+            .any(|m| m.starts_with("START: keeps this session's map")),
+        "{logs:?}"
+    );
+    // the default, Python's: an empty map at the goto's START
+    let (explored, at_goto, logs) = explore_then_goto(false);
+    assert!(explored > 400, "{explored}");
+    assert!(at_goto < explored, "{at_goto} vs {explored}"); // only its first look
+    assert!(
+        !logs.iter().any(|m| m.contains("keeps this session's map")),
+        "{logs:?}"
     );
 }
 
