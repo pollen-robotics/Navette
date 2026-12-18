@@ -450,6 +450,11 @@ impl Navigator {
                 Some(trusted),
                 false,
             );
+        } else if self.use_map {
+            // Not mapped, but walked: the planner keeps the robot's own path passable (OccupancyGrid::driven).
+            // update() marks it when it maps; Microduck, 2026-12-18: mapping only standing still, the path
+            // between stops was never marked, and a false obstacle there made the start unreachable.
+            self.grid.drive(&[[pose.x, pose.y]]);
         }
         let (v_req, w_req, state) = match self.params.behaviour {
             Behaviour::Forward => {
@@ -682,9 +687,20 @@ mod tests {
             "it still drives on its own scan"
         );
         assert_eq!(known(&nav), 0, "nothing mapped");
+        let walked = |nav: &Navigator| nav.grid().driven().iter().filter(|&&c| c).count();
+        assert_eq!(walked(&nav), 0, "no grid origin before the first map update");
         nav.set_mapping(true);
         step(&mut nav, 0.1, far, far);
         assert!(known(&nav) > 0, "mapped once switched back on");
+        // walking with mapping off: nothing more mapped, but the path is still recorded as walked over
+        nav.set_mapping(false);
+        let before = (known(&nav), walked(&nav));
+        for k in 1..=4 {
+            let p = Pose2::new(1.0 + 0.1 * k as f64, 1.5, 0.0);
+            step(&mut nav, 0.1 + 0.1 * k as f64, p, p);
+        }
+        assert_eq!(known(&nav), before.0, "still nothing mapped");
+        assert_eq!(walked(&nav), before.1 + 4, "each new cell walked over is kept");
     }
 
     #[test]
