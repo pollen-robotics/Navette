@@ -152,6 +152,15 @@ pub struct Slam {
     pub reloc: String,
     pub xfeat_model: String,
     pub xfeat_width: i64,
+    /// Feed the SLAM only the frames taken standing still, by `[survey]`'s test (no command sent, odometry
+    /// under still_v / still_w for still_s; needs `[survey]` on): for a robot whose camera shakes while it
+    /// moves (Microduck 2026-12-26: the walking frames put the floor at the wrong distance). Optional, Rust
+    /// runtime only: absent = false, every frame of a drive, as before it existed.
+    pub still_only: bool,
+    /// A turn in place spanning this much (deg) closes a local map that is matched against the earlier ones
+    /// (the front end's `SlamParams::spin_deg`): lower for a robot that looks around with its head rather
+    /// than its body (Microduck: +-60 deg sweeps, 100). Optional, Rust runtime only: absent = 180, as before.
+    pub spin_deg: f64,
 }
 
 /// Python's `SLAM_OFF`.
@@ -167,6 +176,8 @@ pub fn slam_off() -> Slam {
         reloc: "votes".into(),
         xfeat_model: String::new(),
         xfeat_width: 320,
+        still_only: false,
+        spin_deg: 180.0,
     }
 }
 
@@ -274,8 +285,8 @@ impl Config {
     }
 
     /// Python's `dataclasses.asdict(cfg)`, for meta.json. `survey` (Rust only) is left out when off and as
-    /// an absent table leaves it, and `perception.goal_margin_m` (Rust only) when 0, so that a config without
-    /// them gives Python's dict.
+    /// an absent table leaves it, `perception.goal_margin_m` (Rust only) when 0, and `slam.still_only` /
+    /// `slam.spin_deg` (Rust only) at false / 180, so that a config without them gives Python's dict.
     pub fn as_dict(&self) -> serde_json::Value {
         let mut v = serde_json::to_value(self).expect("a config serialises");
         if self.survey == survey_off() {
@@ -286,6 +297,14 @@ impl Config {
         if self.perception.goal_margin_m == 0.0 {
             if let Some(serde_json::Value::Object(m)) = v.get_mut("perception") {
                 m.shift_remove("goal_margin_m");
+            }
+        }
+        if let Some(serde_json::Value::Object(m)) = v.get_mut("slam") {
+            if !self.slam.still_only {
+                m.shift_remove("still_only");
+            }
+            if self.slam.spin_deg == 180.0 {
+                m.shift_remove("spin_deg");
             }
         }
         v
@@ -427,6 +446,8 @@ const SLAM_FIELDS: &[(&str, Kind)] = &[
     ("reloc", Str),
     ("xfeat_model", Str),
     ("xfeat_width", Int),
+    ("still_only", Bool),
+    ("spin_deg", Float),
 ];
 
 /// `[survey]`, optional (Rust runtime only).
@@ -475,7 +496,7 @@ fn survey_defaults(raw: &Value) -> Value {
 fn positive(section: &str, key: &str) -> bool {
     let keys: &[&str] = match section {
         "safety" => &["v_max", "decel", "step", "n_speeds"],
-        "slam" => &["look_w", "look_deg", "view_deg"],
+        "slam" => &["look_w", "look_deg", "view_deg", "spin_deg"],
         "perception" => &["stale_s", "imu_max_age_s", "near_k", "near_n", "map_size_m"],
         "camera" => &["body_z"],
         "explore" => &["spin_w_min"],
@@ -730,6 +751,11 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
     if let Some(toml::Value::Table(t)) = raw.get_mut("perception") {
         t.entry("goal_margin_m").or_insert(toml::Value::Float(0.0));
     }
+    // [slam] still_only and spin_deg may be left out (Rust runtime only): every frame and 180 deg, as before
+    if let Some(toml::Value::Table(t)) = raw.get_mut("slam") {
+        t.entry("still_only").or_insert(toml::Value::Boolean(false));
+        t.entry("spin_deg").or_insert(toml::Value::Float(180.0));
+    }
     let mut tables = Vec::new();
     for (name, fields) in SECTIONS {
         tables.push(section(name, fields, &raw[name]).map_err(err)?);
@@ -814,6 +840,8 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
             reloc: s(t, "reloc"),
             xfeat_model: s(t, "xfeat_model"),
             xfeat_width: i(t, "xfeat_width"),
+            still_only: b(t, "still_only"),
+            spin_deg: f(t, "spin_deg"),
         },
         None => slam_off(),
     };
@@ -834,6 +862,17 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
         }
         if !slam.xfeat_model.is_empty() {
             slam.xfeat_model = path_string(&normpath(&folder.join(&slam.xfeat_model)));
+        }
+        if !(slam.spin_deg > 0.0 && slam.spin_deg <= 360.0) {
+            return Err(ConfigError(format!(
+                "{shown}: [slam] spin_deg = {}: must be above 0 and at most 360",
+                slam.spin_deg
+            )));
+        }
+        if slam.still_only && !survey.enabled {
+            return Err(ConfigError(format!(
+                "{shown}: [slam] still_only needs [survey] enabled (its still test)"
+            )));
         }
     }
     Ok(Config {

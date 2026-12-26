@@ -1,12 +1,12 @@
-//! Where the SLAM plugs into the loop: the calls `loop.run` makes on Python's `SlamShadow` (slam_shadow.py)
-//! and `SlamLive` (slam_live.py), as traits. The SLAM itself (python/navette/slam/*, slam_shadow.py,
-//! slam_live.py, slam_view.py, reloc_worker.py) is NOT ported yet: nothing implements these traits outside
-//! the tests, and a run without SLAM (`slam: None`) is the only one exercised. The loop makes these calls at
-//! the same points, in the same order, as the Python, so that a later port plugs in without changing it.
+//! The SLAM (docs/SLAM.md), ported from python/navette/slam and runtime/slam_*.py: the front end (submaps,
+//! scan matching, pose graph: [`frontend`]), the place database and relocalisation ([`places`], [`reloc`],
+//! [`georeloc`], [`reloc_worker`]), the saved maps ([`mapstore`]), the shadow mode that the loop feeds
+//! ([`shadow`]: [`shadow::SlamShadow`] implements [`Slam`]) and the live correction of the navigator ([`live`]:
+//! [`live::Live`] implements [`SlamLive`]). The runtime builds a shadow when `[slam] enabled` (runtime.rs); the
+//! loop makes its calls at the same points, in the same order, as the Python's `loop.run`.
 //!
-//! Ported here because they are small and generic: `RelocLook` (slam_shadow.py, the START's relocalisation
-//! turn, a navigator wrapper) and the pose helpers `compose` / `inverse` / `wrap` (slam/metrics.py) that
-//! `loop.Goto` uses.
+//! Defined here: the traits the loop calls, `RelocLook` (slam_shadow.py, the START's relocalisation turn, a
+//! navigator wrapper) and the pose helpers `compose` / `inverse` / `wrap` (slam/metrics.py).
 
 pub mod data;
 pub mod extract;

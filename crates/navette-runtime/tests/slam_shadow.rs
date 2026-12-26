@@ -175,6 +175,46 @@ fn home_path(tmp: &Path) -> PathBuf {
 }
 
 #[test]
+fn test_the_chunks_front_end_takes_spin_deg() {
+    // default: 180, as before; [slam] spin_deg = 100: a 120 deg look in place (a head sweep) closes a spin
+    let tmp = tmp_dir("slam-spin-deg");
+    for (spin, spins) in [(180.0, 0), (100.0, 1)] {
+        let mut cfg = slam_cfg(&tmp);
+        cfg.slam.spin_deg = spin;
+        let sh = shadow(&cfg, "spin", quiet());
+        assert_eq!(sh.with_core(|c| c.chunk().fe.p.spin_deg), spin);
+        // any scan: one of the scenario's (the matching is not what is tested)
+        let (scan, cam_h) = (seq().scan(0), seq().cam_h[0]);
+        // a look from -60 to +60 deg on the spot, then a drive away (which ends the episode)
+        let mut t = 0.0;
+        let mut step = |odom: Pose3| {
+            let a = StepArgs {
+                t,
+                odom,
+                scan: scan.clone(),
+                cam_h,
+                cam_heading: 0.0,
+                gray: None,
+                driving: true,
+                up_c: None,
+                cam_offset: (0.0, 0.0),
+                full_look: false,
+            };
+            sh.step(a).expect("a step");
+            t += 0.1;
+        };
+        for k in 0..=24 {
+            step([0.0, 0.0, (-60.0 + 5.0 * k as f64).to_radians()]);
+        }
+        for k in 1..=10 {
+            step([0.05 * k as f64, 0.0, 0.0]);
+        }
+        let n = sh.with_core(|c| c.chunk().fe.submaps.iter().filter(|s| s.kind == "spin").count());
+        assert_eq!(n, spins, "spin_deg {spin}");
+    }
+}
+
+#[test]
 fn test_slam_table_is_optional_and_the_cli_switch() {
     let tmp = tmp_dir("slam-table");
     let cfg = config::load(robot_toml()).unwrap();

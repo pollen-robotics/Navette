@@ -328,6 +328,14 @@ the result is logged and shown in the page's message. At exit, chunks with a kno
 <maps_dir>/<home>.npz, the others are saved apart (<home>.unmerged-...). The navigator is unchanged (its own map,
 rebuilt at every START). Tests: tests/test_slam_shadow.py (sim scenario, fake robot loop).
 
+Two `[slam]` keys for a robot that looks around with its head and whose camera shakes while it moves (Rust
+runtime only, optional; absent = the behaviour above): `still_only = true` feeds the shadow only the frames taken
+standing still, by `[survey]`'s still test (no command sent, odometry under still_v / still_w for still_s; needs
+`[survey]` on); `spin_deg` (default 180) is the turn in place that closes a local map the front end matches
+(`SlamParams::spin_deg`). The Microduck uses both (100 deg: its head sweeps +-60 deg). Offline, its run of
+2026-12-26 (goto6, survey frames only, spin_deg 100): 6 of 60 matches accepted, end correction 0.5 m / -15 deg;
+with spin_deg 180, no local map closes and nothing is matched.
+
 Robot test 2026-11-22 (run 20261122-133756, one program, 4 STARTs; fixes found on the way: map only drive /
 look frames, the worker thread, place keyframes during turns): exploration ~10 min (corridor, living room; 148
 keyframe images, 7 look360 looks, no perception stall), then 3 carries (lift detected each time):

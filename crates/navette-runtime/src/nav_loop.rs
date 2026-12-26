@@ -379,6 +379,12 @@ pub fn camera_pose(t: &Mat4, up_c: &[f64; 3], body_z: f64) -> (f64, f64) {
     )
 }
 
+/// Whether the SLAM takes this frame as one of a drive: the controller drives (not a relocalisation turn) and,
+/// with `[slam] still_only`, the base has been still by `[survey]`'s test (`is_still`).
+pub fn slam_feeds(driving: bool, still_only: bool, is_still: bool) -> bool {
+    driving && (!still_only || is_still)
+}
+
 /// odom, or None if one of its values is not finite: that is no odometry.
 pub fn finite_odometry(odom: Option<Odometry>) -> Option<Odometry> {
     odom.filter(|o| o.values().iter().all(|x| x.is_finite()))
@@ -2117,7 +2123,11 @@ pub fn run(
                     cam_h,
                     cam_heading,
                     gray,
-                    ctrl.state() == CtrlState::Driving && out.state != "RELOC",
+                    slam_feeds(
+                        ctrl.state() == CtrlState::Driving && out.state != "RELOC",
+                        cfg.slam.still_only,
+                        is_still,
+                    ),
                     up_c,
                     (frame.t_base_cam[0][3], frame.t_base_cam[1][3]),
                     out.state == "LOOK", // the explorer's full look: a placement fix

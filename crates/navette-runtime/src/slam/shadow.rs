@@ -31,7 +31,7 @@ use navette_core::scan::Scan;
 use navette_vision::image::Gray;
 use serde_json::{json, Value};
 
-use super::frontend::{SlamFrontEnd, Submap};
+use super::frontend::{SlamFrontEnd, SlamParams, Submap};
 use super::georeloc::{build_landmarks, GeoParams};
 use super::live::{Correction, Live, LiveShared, SharedLive};
 use super::mapstore::{self, SavedMap};
@@ -350,11 +350,25 @@ pub struct Chunk {
     pub n_logged: usize,
 }
 
+/// The front end's parameters for the shadow's chunks: the defaults, with `[slam] spin_deg`.
+pub fn front_end_params(cfg: &SlamCfg) -> SlamParams {
+    SlamParams {
+        spin_deg: cfg.spin_deg,
+        ..SlamParams::default()
+    }
+}
+
 impl Chunk {
     pub fn new(vocab: Arc<Vocabulary>, id: u64) -> Self {
+        Self::with_params(vocab, id, SlamParams::default())
+    }
+
+    /// A chunk whose front end has these parameters (the shadow's: [`front_end_params`]).
+    pub fn with_params(vocab: Arc<Vocabulary>, id: u64, params: SlamParams) -> Self {
         Self {
             id,
-            fe: SlamFrontEnd::new(None, true).expect("the default SLAM parameters are valid"),
+            fe: SlamFrontEnd::new(Some(params), true)
+                .expect("valid SLAM parameters (the config checks them)"),
             db: PlaceDB::new(vocab),
             last_kf: None,
             t: None,
@@ -639,7 +653,7 @@ impl ShadowCore {
 
     fn new_chunk(&mut self) -> Chunk {
         self.next_id += 1;
-        Chunk::new(self.vocab.clone(), self.next_id)
+        Chunk::with_params(self.vocab.clone(), self.next_id, front_end_params(&self.cfg))
     }
 
     /// What the loop reads between jobs (after each one).

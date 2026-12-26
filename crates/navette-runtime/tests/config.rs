@@ -63,6 +63,68 @@ fn test_goal_margin_m_is_optional_and_reaches_the_planner() {
 }
 
 #[test]
+fn test_slam_still_only_and_spin_deg_are_optional_and_checked() {
+    // absent (the reference robot): every frame and 180 deg, as before, and left out of meta.json's dict
+    let cfg = config::load(robot_toml()).unwrap();
+    assert!(!cfg.slam.still_only);
+    assert_eq!(cfg.slam.spin_deg, 180.0);
+    let d = cfg.as_dict();
+    assert!(d["slam"].get("still_only").is_none() && d["slam"].get("spin_deg").is_none());
+    assert_eq!(
+        navette_runtime::slam::shadow::front_end_params(&cfg.slam).spin_deg,
+        180.0
+    );
+    let text = std::fs::read_to_string(robot_toml()).unwrap();
+    // spin_deg given: in the config, the front end's parameters and the dict; an integer is a number too
+    let spun = text.replacen("[slam]\n", "[slam]\nspin_deg = 100\n", 1);
+    let on = config::parse(&spun, robot_toml()).unwrap();
+    assert_eq!(on.slam.spin_deg, 100.0);
+    assert_eq!(
+        navette_runtime::slam::shadow::front_end_params(&on.slam).spin_deg,
+        100.0
+    );
+    assert_eq!(on.as_dict()["slam"]["spin_deg"], 100.0);
+    // above 0 and at most 360
+    for bad in ["spin_deg = 0", "spin_deg = 400.0", "spin_deg = -10.0"] {
+        let t = spun.replace("spin_deg = 100", bad);
+        assert!(
+            config::parse(&t, robot_toml())
+                .unwrap_err()
+                .0
+                .contains("spin_deg"),
+            "{bad}"
+        );
+    }
+    // still_only needs [survey] (its still test): refused without it, accepted with it
+    let still = text.replacen("[slam]\n", "[slam]\nstill_only = true\n", 1);
+    assert!(config::parse(&still, robot_toml())
+        .unwrap_err()
+        .0
+        .contains("still_only"));
+    let survey = "\n[survey]\nenabled = true\nstill_s = 1.0\nstill_v = 0.02\nstill_w = 0.05\nevery_m = 1.0\n\
+                  every_deg = 0.0\nyaw_deg = 60.0\nsettle_s = 0.5\n";
+    let on = config::parse(&format!("{still}{survey}"), robot_toml()).unwrap();
+    assert!(on.slam.still_only);
+    assert_eq!(on.as_dict()["slam"]["still_only"], true);
+    // a type is checked as the others'
+    let t = still.replace("still_only = true", "still_only = 1");
+    assert!(config::parse(&format!("{t}{survey}"), robot_toml()).is_err());
+}
+
+#[test]
+fn test_slam_feeds_only_still_frames_with_still_only() {
+    use navette_runtime::nav_loop::slam_feeds;
+    // default: every frame of a drive, still or not (as before)
+    assert!(slam_feeds(true, false, false) && slam_feeds(true, false, true));
+    // still_only: the moving frames are skipped, the still ones kept
+    assert!(!slam_feeds(true, true, false) && slam_feeds(true, true, true));
+    // not driving (stopped, or a relocalisation turn): never, as before
+    for (so, st) in [(false, false), (false, true), (true, false), (true, true)] {
+        assert!(!slam_feeds(false, so, st));
+    }
+}
+
+#[test]
 fn test_reachy_poussah_values() {
     let cfg = config::load(robot_toml()).unwrap();
     assert!(cfg.robot.name == "reachy_poussah" && cfg.robot.adapter == "navette.robots.reachy_poussah");
