@@ -154,13 +154,20 @@ pub struct Slam {
     pub xfeat_width: i64,
     /// Feed the SLAM only the frames taken standing still, by `[survey]`'s test (no command sent, odometry
     /// under still_v / still_w for still_s; needs `[survey]` on): for a robot whose camera shakes while it
-    /// moves (Microduck 2026-12-26: the walking frames put the floor at the wrong distance). Optional, Rust
-    /// runtime only: absent = false, every frame of a drive, as before it existed.
+    /// moves (Microduck 2026-12-26: the walking frames put the floor at the wrong distance); the survey's still
+    /// frames go to it too. Optional, Rust runtime only: absent = false, every frame of a drive and none of a
+    /// survey, as before it existed.
     pub still_only: bool,
     /// A turn in place spanning this much (deg) closes a local map that is matched against the earlier ones
     /// (the front end's `SlamParams::spin_deg`): lower for a robot that looks around with its head rather
     /// than its body (Microduck: +-60 deg sweeps, 100). Optional, Rust runtime only: absent = 180, as before.
     pub spin_deg: f64,
+    /// How a START that must relocalise looks: "turn" turns the body in place `look_deg` (as before it
+    /// existed); "sweep" relocalises from the START survey's head sweep first and turns `look_deg` only if
+    /// that is not accepted, the turn's views added to the sweep's (needs `[survey]` on with `yaw_deg` > 0).
+    /// Microduck 2026-12-26 (goto6 offline): a sweep alone 7 of 10, sweep + turn 9 of 10, no false match.
+    /// Optional, Rust runtime only: absent = "turn".
+    pub reloc_look: String,
 }
 
 /// Python's `SLAM_OFF`.
@@ -178,6 +185,7 @@ pub fn slam_off() -> Slam {
         xfeat_width: 320,
         still_only: false,
         spin_deg: 180.0,
+        reloc_look: "turn".into(),
     }
 }
 
@@ -241,6 +249,8 @@ pub fn survey_off() -> Survey {
 }
 
 pub const RELOC_METHODS: [&str; 2] = ["votes", "geo"];
+/// `[slam] reloc_look`: how a START that must relocalise looks around (Rust runtime only).
+pub const RELOC_LOOKS: [&str; 2] = ["turn", "sweep"];
 pub const BEHAVIOURS: [&str; 3] = ["explore", "forward", "teleop"];
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -305,6 +315,9 @@ impl Config {
             }
             if self.slam.spin_deg == 180.0 {
                 m.shift_remove("spin_deg");
+            }
+            if self.slam.reloc_look == "turn" {
+                m.shift_remove("reloc_look");
             }
         }
         v
@@ -448,6 +461,7 @@ const SLAM_FIELDS: &[(&str, Kind)] = &[
     ("xfeat_width", Int),
     ("still_only", Bool),
     ("spin_deg", Float),
+    ("reloc_look", Str),
 ];
 
 /// `[survey]`, optional (Rust runtime only).
@@ -751,10 +765,13 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
     if let Some(toml::Value::Table(t)) = raw.get_mut("perception") {
         t.entry("goal_margin_m").or_insert(toml::Value::Float(0.0));
     }
-    // [slam] still_only and spin_deg may be left out (Rust runtime only): every frame and 180 deg, as before
+    // [slam] still_only, spin_deg and reloc_look may be left out (Rust runtime only): every frame, 180 deg and
+    // a turn, as before
     if let Some(toml::Value::Table(t)) = raw.get_mut("slam") {
         t.entry("still_only").or_insert(toml::Value::Boolean(false));
         t.entry("spin_deg").or_insert(toml::Value::Float(180.0));
+        t.entry("reloc_look")
+            .or_insert(toml::Value::String("turn".into()));
     }
     let mut tables = Vec::new();
     for (name, fields) in SECTIONS {
@@ -842,6 +859,7 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
             xfeat_width: i(t, "xfeat_width"),
             still_only: b(t, "still_only"),
             spin_deg: f(t, "spin_deg"),
+            reloc_look: s(t, "reloc_look"),
         },
         None => slam_off(),
     };
@@ -872,6 +890,17 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
         if slam.still_only && !survey.enabled {
             return Err(ConfigError(format!(
                 "{shown}: [slam] still_only needs [survey] enabled (its still test)"
+            )));
+        }
+        if !RELOC_LOOKS.contains(&slam.reloc_look.as_str()) {
+            return Err(ConfigError(format!(
+                "{shown}: [slam] reloc_look must be one of {}",
+                RELOC_LOOKS.join(", ")
+            )));
+        }
+        if slam.reloc_look == "sweep" && !(survey.enabled && survey.yaw_deg > 0.0) {
+            return Err(ConfigError(format!(
+                "{shown}: [slam] reloc_look = 'sweep' needs [survey] enabled with a head (yaw_deg > 0)"
             )));
         }
     }

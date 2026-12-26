@@ -112,6 +112,52 @@ fn test_slam_still_only_and_spin_deg_are_optional_and_checked() {
 }
 
 #[test]
+fn test_slam_reloc_look_is_optional_and_sweep_needs_a_surveying_head() {
+    // absent: "turn", as before, and left out of the dict
+    let cfg = config::load(robot_toml()).unwrap();
+    assert_eq!(cfg.slam.reloc_look, "turn");
+    assert!(cfg.as_dict()["slam"].get("reloc_look").is_none());
+    let text = std::fs::read_to_string(robot_toml()).unwrap();
+    let with = |v: &str| text.replacen("[slam]\n", &format!("[slam]\nreloc_look = {v}\n"), 1);
+    // "turn" given: the same config, the same dict
+    let turn = config::parse(&with("\"turn\""), robot_toml()).unwrap();
+    assert_eq!(turn.as_dict(), cfg.as_dict());
+    // an unknown value, a wrong type
+    for bad in ["\"spin\"", "1"] {
+        assert!(config::parse(&with(bad), robot_toml()).is_err(), "{bad}");
+    }
+    // "sweep" needs [survey] on with a head that turns: refused without, or with yaw_deg 0
+    let sweep = with("\"sweep\"");
+    assert!(config::parse(&sweep, robot_toml())
+        .unwrap_err()
+        .0
+        .contains("reloc_look"));
+    let survey = |yaw: f64| {
+        format!(
+            "\n[survey]\nenabled = true\nstill_s = 1.0\nstill_v = 0.02\nstill_w = 0.05\nevery_m = 1.0\n\
+             every_deg = 0.0\nyaw_deg = {yaw:?}\nsettle_s = 0.5\n"
+        )
+    };
+    let flat = config::parse(&format!("{sweep}{}", survey(0.0)), robot_toml());
+    assert!(flat.unwrap_err().0.contains("yaw_deg"));
+    let on = config::parse(&format!("{sweep}{}", survey(60.0)), robot_toml()).unwrap();
+    assert_eq!(on.slam.reloc_look, "sweep");
+    assert_eq!(on.as_dict()["slam"]["reloc_look"], "sweep");
+}
+
+#[test]
+fn test_slam_takes_survey_frames_only_with_still_only_or_a_sweep_look() {
+    use navette_runtime::nav_loop::{slam_takes_survey_frame, SweepLook};
+    // neither: never, as before
+    assert!(
+        !slam_takes_survey_frame(false, SweepLook::Off)
+            && !slam_takes_survey_frame(false, SweepLook::Pending)
+    );
+    // still_only: its frames to map from; a sweep look: its views
+    assert!(slam_takes_survey_frame(true, SweepLook::Off) && slam_takes_survey_frame(false, SweepLook::Open));
+}
+
+#[test]
 fn test_slam_feeds_only_still_frames_with_still_only() {
     use navette_runtime::nav_loop::slam_feeds;
     // default: every frame of a drive, still or not (as before)

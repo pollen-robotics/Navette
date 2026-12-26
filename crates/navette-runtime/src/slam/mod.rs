@@ -110,6 +110,11 @@ pub trait Slam: Send {
     fn prior_points(&self) -> (Vec<Point2>, Vec<Point2>);
     /// RelocLook: the look starts at this camera pose.
     fn begin_look(&mut self, pose: Pose3);
+    /// RelocLook after a head sweep that was not accepted (`[slam] reloc_look = "sweep"`): the turn starts at
+    /// this camera pose, its views added to the sweep's. Default: a fresh look (an implementation without it).
+    fn resume_look(&mut self, pose: Pose3) {
+        self.begin_look(pose)
+    }
     /// RelocLook: the turn is over, relocalise (in the worker).
     fn request_end_look(&mut self);
     /// `[slam] live`: the navigator's pose and map follow the loop closures (Python: `SlamLive(slam, log)`).
@@ -136,6 +141,10 @@ pub trait SlamLive: Send {
 /// drives, turn in place look_deg at look_w, feeding the navigator's map (observe) and the shadow's views;
 /// then shadow.request_end_look() while the robot holds still (shadow.relocalising); then the navigator
 /// takes over, or with then_stop the output says finished.
+///
+/// after_sweep (`[slam] reloc_look = "sweep"`): the START survey's head sweep was the look (the loop began it
+/// and ended it): hold while it relocalises; accepted, no turn; not accepted, the turn resumes that look, its
+/// views added to the sweep's.
 pub struct RelocLook {
     pub nav: Box<dyn Nav>,
     shadow: SharedSlam,
@@ -145,6 +154,8 @@ pub struct RelocLook {
     last_h: Option<f64>,
     pub done: bool,
     then_stop: bool,
+    /// The sweep's relocalisation: None without one; Some(false) until its result is known; Some(true) after.
+    sweep_checked: Option<bool>,
 }
 
 impl RelocLook {
@@ -164,7 +175,15 @@ impl RelocLook {
             last_h: None,
             done: false,
             then_stop,
+            sweep_checked: None,
         }
+    }
+
+    /// The look was the START survey's head sweep (`[slam] reloc_look = "sweep"`): its result first, then the
+    /// turn only if it was not accepted.
+    pub fn after_sweep(mut self) -> Self {
+        self.sweep_checked = Some(false);
+        self
     }
 
     fn reloc(finished: bool) -> NavOut {
@@ -190,6 +209,20 @@ impl Nav for RelocLook {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .relocalising();
+        if self.sweep_checked == Some(false) {
+            // the sweep's look is relocalising (the loop ended it with the survey): hold still
+            if relocalising || !(self.is_driving)() {
+                self.nav.observe(t, pose, scan, cam_h);
+                return Self::reloc(false);
+            }
+            self.sweep_checked = Some(true);
+            // accepted (the chunk is placed): no turn
+            self.done = !self
+                .shadow
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .needs_reloc();
+        }
         if self.done && relocalising {
             // relocalising: hold still
             self.nav.observe(t, pose, scan, cam_h);
@@ -209,11 +242,14 @@ impl Nav for RelocLook {
         let last_h = match self.last_h {
             Some(h) => h,
             None => {
-                // the look starts now (after the stand-up's sway): its anchor = this camera pose
-                self.shadow
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .begin_look(pose);
+                // the look starts now (after the stand-up's sway): its anchor = this camera pose; after a sweep
+                // not accepted, the turn adds its views to the sweep's
+                let mut sh = self.shadow.lock().unwrap_or_else(|e| e.into_inner());
+                if self.sweep_checked.is_some() {
+                    sh.resume_look(pose);
+                } else {
+                    sh.begin_look(pose);
+                }
                 pose[2]
             }
         };

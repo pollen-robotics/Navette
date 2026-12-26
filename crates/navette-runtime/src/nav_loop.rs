@@ -385,6 +385,23 @@ pub fn slam_feeds(driving: bool, still_only: bool, is_still: bool) -> bool {
     driving && (!still_only || is_still)
 }
 
+/// `[slam] reloc_look = "sweep"`: the START survey's head sweep as the relocalisation look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SweepLook {
+    /// No sweep look (none needed, or `reloc_look = "turn"`).
+    Off,
+    /// The START needs one: it begins with the survey's first still frame.
+    Pending,
+    /// Begun: the survey's still frames are its views; it ends with the survey.
+    Open,
+}
+
+/// Whether a survey's still frame goes to the SLAM: always with `[slam] still_only` (the frames it maps from)
+/// or while it is the relocalisation look; never otherwise (as before either existed).
+pub fn slam_takes_survey_frame(still_only: bool, sweep: SweepLook) -> bool {
+    still_only || sweep == SweepLook::Open
+}
+
 /// odom, or None if one of its values is not finite: that is no odometry.
 pub fn finite_odometry(odom: Option<Odometry>) -> Option<Odometry> {
     odom.filter(|o| o.values().iter().all(|x| x.is_finite()))
@@ -1589,6 +1606,7 @@ pub fn run(
             .enabled
             .then(|| Survey::new(&cfg.survey, robot.head.as_deref_mut()));
         let mut survey_pending = false;
+        let mut sweep_look = SweepLook::Off;
         let mut still = Still::default();
         // seconds spent surveying (or in a no-path glance): the navigator's clock leaves them out (survey.rs)
         let (mut paused, mut pause_from): (f64, Option<f64>) = (0.0, None);
@@ -1732,18 +1750,26 @@ pub fn run(
                 survey_pending = survey.is_some() && mode != "teleop";
                 // turn in place and relocalise first: always in the relocalise mode (then stop), when the pose
                 // is unsure when exploring; never in teleop
+                sweep_look = SweepLook::Off;
                 if let Some(s) = &slam {
                     let needs = mode == "relocalise" || (mode != "teleop" && locked(s).needs_reloc());
                     if needs {
                         let c = ctrl.clone();
                         let inner = std::mem::replace(&mut nav, Box::new(Placeholder));
-                        nav = Box::new(RelocLook::new(
+                        let look = RelocLook::new(
                             inner,
                             s.clone(),
                             &cfg.slam,
                             Box::new(move || c.state() == CtrlState::Driving),
                             mode == "relocalise",
-                        ));
+                        );
+                        // [slam] reloc_look = "sweep": the START survey's head sweep first, the turn if needed
+                        nav = if cfg.slam.reloc_look == "sweep" && survey_pending {
+                            sweep_look = SweepLook::Pending;
+                            Box::new(look.after_sweep())
+                        } else {
+                            Box::new(look)
+                        };
                     }
                 }
                 goto = if mode == "goto" {
@@ -1851,6 +1877,10 @@ pub fn run(
                 if !matches!(state, CtrlState::Starting | CtrlState::Driving) {
                     // stopped: no survey (the head back ahead; the next START surveys)
                     survey_pending = false;
+                    if let (Some(s), SweepLook::Open) = (&slam, sweep_look) {
+                        locked(s).request_end_look(); // stopped mid-sweep: what it saw is relocalised
+                    }
+                    sweep_look = SweepLook::Off;
                     if sv.active() {
                         sv.cancel(robot.head.as_deref_mut());
                         paused += t - pause_from.take().unwrap_or(t);
@@ -1866,6 +1896,22 @@ pub fn run(
                 }
                 let f = if sv.active() {
                     let f = sv.frame(robot.head.as_deref_mut(), t, is_still, [x, y, th]);
+                    if let Some(s) = &slam {
+                        if f == Some(SurveyFrame::Look) && sweep_look == SweepLook::Pending {
+                            // the sweep's look starts with its first still frame: its anchor = this camera pose
+                            locked(s).begin_look(pose);
+                            sweep_look = SweepLook::Open;
+                        }
+                        if f.is_none() && sweep_look != SweepLook::Off {
+                            // the survey is over: relocalise from the sweep (RelocLook holds meanwhile, then
+                            // turns if it was not accepted); a sweep without a still frame is an empty look
+                            if sweep_look == SweepLook::Pending {
+                                locked(s).begin_look(pose);
+                            }
+                            locked(s).request_end_look();
+                            sweep_look = SweepLook::Off;
+                        }
+                    }
                     if f.is_none() {
                         // ended on this frame: the navigator's clock skips it, its dt starts afresh
                         paused += t - pause_from.take().unwrap_or(t);
@@ -1901,6 +1947,30 @@ pub fn run(
                         let c2 = time.perf_counter();
                         if f == SurveyFrame::Look || cfg.survey.map_moving {
                             nav.observe(t - paused, pose, &scan, cam_h);
+                        }
+                        // a still frame to the SLAM: with still_only (a frame of the drive) or as a view of the
+                        // relocalisation sweep
+                        if let Some(s) = &slam {
+                            if f == SurveyFrame::Look
+                                && slam_takes_survey_frame(cfg.slam.still_only, sweep_look)
+                            {
+                                let gray = frame
+                                    .image
+                                    .as_ref()
+                                    .map(|im| (im.width, im.height, crate::stuck_check::bgr_to_gray(im)));
+                                locked(s).step(
+                                    t,
+                                    loc_pose,
+                                    &scan,
+                                    cam_h,
+                                    cam_heading,
+                                    gray,
+                                    cfg.slam.still_only && ctrl.state() == CtrlState::Driving,
+                                    up_c,
+                                    (frame.t_base_cam[0][3], frame.t_base_cam[1][3]),
+                                    false,
+                                );
+                            }
                         }
                         let pitch = pitch_down_deg(&up_c);
                         let mut row = step_row(

@@ -123,7 +123,7 @@ section!(PyGlance, Glance, "Glance", [n_frames: i64, settle_s: f64, cooldown_s: 
     turned_deg: f64, retries: i64]);
 section!(PySlam, Slam, "Slam", [enabled: bool, maps_dir: String, vocab: String, look_w: f64,
     look_deg: f64, view_deg: f64, live: bool, reloc: String, xfeat_model: String, xfeat_width: i64]
-    + { still_only: false, spin_deg: 180.0 });
+    + { still_only: false, spin_deg: 180.0, reloc_look: "turn".into() });
 
 /// The section names, in the Config's field order (adapter between glance and slam).
 const SECTIONS: [&str; 12] = [

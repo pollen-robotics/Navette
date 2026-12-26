@@ -592,6 +592,9 @@ pub struct ShadowCore {
     pub out_dir: Option<PathBuf>,
     pub chunks: Vec<Chunk>,
     pub look: Option<Look>,
+    /// The last look, when it was not accepted: `[slam] reloc_look = "sweep"` resumes it for the turn
+    /// (resume_look), its views kept.
+    pub failed_look: Option<Look>,
     pub fix_look: Option<Look>,
     pub hooks: Hooks,
     /// slam_shadow.TRIM
@@ -609,6 +612,7 @@ pub struct ShadowCore {
 enum Job {
     Step(Box<StepArgs>),
     BeginLook(Pose3),
+    ResumeLook(Pose3),
     EndLook,
     UpdateView,
     PriorPoints,
@@ -621,6 +625,7 @@ impl Job {
         match self {
             Job::Step(_) => "_step",
             Job::BeginLook(_) => "_begin_look",
+            Job::ResumeLook(_) => "_resume_look",
             Job::EndLook => "end_look",
             Job::UpdateView => "_update_view",
             Job::PriorPoints => "prior_points",
@@ -692,6 +697,10 @@ impl ShadowCore {
             Job::Step(a) => self.step(*a),
             Job::BeginLook(p) => {
                 self.begin_look(p);
+                Ok(())
+            }
+            Job::ResumeLook(p) => {
+                self.resume_look(p);
                 Ok(())
             }
             Job::EndLook => self.end_look().map(|_| ()),
@@ -1005,6 +1014,7 @@ impl ShadowCore {
 
     fn begin_look(&mut self, cam_pose: Pose3) {
         self.after_handling();
+        self.failed_look = None;
         let frames = self.chunk().frames as i64;
         self.look = Some(Look {
             anchor: cam_pose,
@@ -1025,10 +1035,28 @@ impl ShadowCore {
         r
     }
 
+    /// The last look not accepted reopened, its views and anchor kept (`[slam] reloc_look = "sweep"`: the turn
+    /// after the head sweep adds its views to the sweep's). Without one (the sweep had no reference, or was
+    /// cut short), a fresh look from cam_pose.
+    fn resume_look(&mut self, cam_pose: Pose3) {
+        match self.failed_look.take() {
+            Some(mut look) => {
+                look.last = None; // the turn's first frame is a view
+                self.look = Some(look);
+            }
+            None => self.begin_look(cam_pose),
+        }
+    }
+
     fn end_look_(&mut self) -> Result<Option<PlaceResult>, String> {
         let look = self.look.take();
         match look {
-            Some(look) if self.has_reference(false) => self.relocalise(look, "relocalised", false).map(Some),
+            Some(look) if self.has_reference(false) => {
+                let kept = look.clone();
+                let r = self.relocalise(look, "relocalised", false)?;
+                self.failed_look = (!r.accepted).then_some(kept);
+                Ok(Some(r))
+            }
             _ => {
                 self.set_status("relocalisation: no reference");
                 Ok(None)
@@ -1864,6 +1892,7 @@ impl SlamShadow {
             out_dir: opts.out_dir.clone(),
             chunks: Vec::new(),
             look: None,
+            failed_look: None,
             fix_look: None,
             hooks: opts.hooks.clone(),
             trim: TRIM,
@@ -2038,6 +2067,13 @@ impl SlamShadow {
     pub fn begin_look(&self, cam_pose: Pose3) -> Result<(), String> {
         self.sh.set_status("relocalising: turning".into());
         self.submit(Job::BeginLook(cam_pose))
+    }
+
+    /// Reopen the last look that was not accepted, its views kept (`[slam] reloc_look = "sweep"`: the turn after
+    /// the head sweep); without one, begin_look(cam_pose).
+    pub fn resume_look(&self, cam_pose: Pose3) -> Result<(), String> {
+        self.sh.set_status("relocalising: turning".into());
+        self.submit(Job::ResumeLook(cam_pose))
     }
 
     /// End the look and relocalise (in the worker if threaded); relocalising is true until it is done.
@@ -2313,6 +2349,12 @@ impl Slam for SlamShadow {
     fn begin_look(&mut self, pose: Pose3) {
         if let Err(e) = SlamShadow::begin_look(self, pose) {
             self.sh.log(&format!("slam: _begin_look failed: {e}"));
+        }
+    }
+
+    fn resume_look(&mut self, pose: Pose3) {
+        if let Err(e) = SlamShadow::resume_look(self, pose) {
+            self.sh.log(&format!("slam: _resume_look failed: {e}"));
         }
     }
 

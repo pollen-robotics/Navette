@@ -331,10 +331,22 @@ rebuilt at every START). Tests: tests/test_slam_shadow.py (sim scenario, fake ro
 Two `[slam]` keys for a robot that looks around with its head and whose camera shakes while it moves (Rust
 runtime only, optional; absent = the behaviour above): `still_only = true` feeds the shadow only the frames taken
 standing still, by `[survey]`'s still test (no command sent, odometry under still_v / still_w for still_s; needs
-`[survey]` on); `spin_deg` (default 180) is the turn in place that closes a local map the front end matches
+`[survey]` on), the survey's still frames included; `spin_deg` (default 180) is the turn in place that closes a local map the front end matches
 (`SlamParams::spin_deg`). The Microduck uses both (100 deg: its head sweeps +-60 deg). Offline, its run of
 2026-12-26 (goto6, survey frames only, spin_deg 100): 6 of 60 matches accepted, end correction 0.5 m / -15 deg;
 with spin_deg 180, no local map closes and nothing is matched.
+
+`reloc_look` (Rust runtime only, optional; absent = "turn", the RelocLook above) says how a START with an unsure
+pose looks around. "sweep" (needs `[survey]` on with `yaw_deg` > 0) makes the START survey's head sweep the look:
+the loop begins it at the survey's first still frame and ends it with the survey, and RelocLook holds while it
+relocalises. Accepted: no turn. Not accepted: RelocLook turns look_deg and that turn resumes the sweep's look (its
+anchor and views kept, the turn's views added). Still not accepted: as after a failed turn, the run's chunk maps on
+unplaced and retries while driving. The Microduck uses it with look_deg 180. Offline on its goto6 run (a map from
+the first lap's place keyframes, 10 sweeps of the second lap, ORB votes): a sweep alone relocalised 7 of 10, the
+sweep plus the turns and glances made at the same spot 9 of 10, within 0.37 m / 21 deg of odometry that itself
+drifted ~15 deg; with a map of the first 60 s only, none of 19 sweeps away from it was accepted. A vote puts the
+robot at its keyframe's position: within the keyframe spacing (0.5 m). In "relocalise" mode with a chunk already
+placed, a sweep not accepted does not turn (RelocLook reads needs_reloc).
 
 Robot test 2026-11-22 (run 20261122-133756, one program, 4 STARTs; fixes found on the way: map only drive /
 look frames, the worker thread, place keyframes during turns): exploration ~10 min (corridor, living room; 148

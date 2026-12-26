@@ -19,7 +19,7 @@ use common::sim_slam::{scenario, OdomKw};
 use helpers::{arange, fake_config, read_csv, robot_toml, tmp_dir};
 use navette_runtime::config::{self, Config};
 use navette_runtime::controller::{Controller, CtrlState, Log};
-use navette_runtime::interfaces::ImuSample;
+use navette_runtime::interfaces::{Head, ImuSample};
 use navette_runtime::nav_loop::{self, Nav, RunArgs};
 use navette_runtime::runtime::{self as rt, Control, Options, Page};
 use navette_runtime::slam::data::Sequence;
@@ -1309,7 +1309,7 @@ impl LoopRun {
         logs: Logs,
         start_s: Option<f64>,
     ) -> Self {
-        Self::with(cfg, out, slam, logs, start_s, None)
+        Self::with(cfg, out, slam, logs, start_s, None, None)
     }
 
     /// goals: GoalNavigator navigators, each recording there whether it had its goal at each step.
@@ -1320,6 +1320,7 @@ impl LoopRun {
         logs: Logs,
         start_s: Option<f64>,
         goals: Option<GoalSteps>,
+        head: Option<Box<dyn Head>>,
     ) -> Self {
         let world = FakeWorld::realtime(Some(3.0), None, (0.0, 0.0, 0.0));
         let fake = FakeRobot::new(&world, CameraOptions::default());
@@ -1329,6 +1330,9 @@ impl LoopRun {
             fake.base = Some(Arc::new(FakeBase::with(&world, 0.5, s, false, 1.0, 1.0, true)));
         }
         let mut robot = fake.robot();
+        if head.is_some() {
+            robot.head = head;
+        }
         let navs: NavRecords = Arc::default();
         let page: Arc<Mutex<Option<Page>>> = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
@@ -1678,6 +1682,22 @@ fn test_the_picture_grows_to_show_a_chunk_off_the_saved_map() {
 struct LookShadow {
     relocalising: Arc<AtomicBool>,
     calls: Arc<Mutex<Vec<String>>>,
+    /// needs_reloc's answer
+    needs: Arc<AtomicBool>,
+    /// None: request_end_look leaves it relocalising (the test ends it); Some(accepted): done at once, and
+    /// needs_reloc false if accepted
+    auto: Option<bool>,
+}
+
+impl LookShadow {
+    fn new(relocalising: &Arc<AtomicBool>, calls: &Arc<Mutex<Vec<String>>>, auto: Option<bool>) -> Self {
+        Self {
+            relocalising: relocalising.clone(),
+            calls: calls.clone(),
+            needs: Arc::new(AtomicBool::new(true)),
+            auto,
+        }
+    }
 }
 
 impl Slam for LookShadow {
@@ -1688,7 +1708,7 @@ impl Slam for LookShadow {
     fn add_imu(&mut self, _: &[ImuSample]) {}
     fn set_moving(&mut self, _: bool, _: f64) {}
     fn needs_reloc(&self) -> bool {
-        true
+        self.needs.load(Ordering::SeqCst)
     }
     fn relocalising(&self) -> bool {
         self.relocalising.load(Ordering::SeqCst)
@@ -1736,10 +1756,16 @@ impl Slam for LookShadow {
     fn begin_look(&mut self, pose: Pose3) {
         self.calls.lock().unwrap().push(format!("begin {pose:?}"));
     }
+    fn resume_look(&mut self, pose: Pose3) {
+        self.calls.lock().unwrap().push(format!("resume {pose:?}"));
+    }
     fn request_end_look(&mut self) {
-        // the relocalisation takes time: the wrapper holds meanwhile
-        self.relocalising.store(true, Ordering::SeqCst);
         self.calls.lock().unwrap().push("end".into());
+        match self.auto {
+            // the relocalisation takes time: the wrapper holds meanwhile
+            None => self.relocalising.store(true, Ordering::SeqCst),
+            Some(accepted) => self.needs.store(!accepted, Ordering::SeqCst),
+        }
     }
     fn make_live(&mut self) -> Box<dyn navette_runtime::slam::SlamLive> {
         unreachable!()
@@ -1754,10 +1780,8 @@ fn test_reloc_look_turns_then_hands_over() {
     let driving = Arc::new(AtomicBool::new(false));
     let relocalising = Arc::new(AtomicBool::new(false));
     let calls: Arc<Mutex<Vec<String>>> = Arc::default();
-    let sh: Arc<Mutex<Box<dyn Slam>>> = Arc::new(Mutex::new(Box::new(LookShadow {
-        relocalising: relocalising.clone(),
-        calls: calls.clone(),
-    })));
+    let sh: Arc<Mutex<Box<dyn Slam>>> =
+        Arc::new(Mutex::new(Box::new(LookShadow::new(&relocalising, &calls, None))));
     let nav = FakeNavigator::new(true, 0.1, 0.0);
     let rec = nav.record.clone();
     let d2 = driving.clone();
@@ -1803,7 +1827,7 @@ fn test_a_goto_navigator_has_its_goal_from_its_first_step() {
     let out = tmp.join("run");
     std::fs::create_dir_all(&out).unwrap();
     let goals: GoalSteps = Arc::default();
-    let mut r = LoopRun::with(cfg, &out, sh, logs, Some(1.0), Some(goals.clone()));
+    let mut r = LoopRun::with(cfg, &out, sh, logs, Some(1.0), Some(goals.clone()), None);
     assert!(r.control(Control::Goal {
         x: 2.0,
         y: 0.0,
@@ -1828,4 +1852,233 @@ fn test_a_goto_navigator_has_its_goal_from_its_first_step() {
         "{:?}",
         &g[..g.len().min(10)]
     );
+}
+
+// ------------------------------------------------------------------ [slam] reloc_look = "sweep"
+
+/// RelocLook after a sweep (the loop ended its look): hold while it relocalises; accepted, no turn.
+#[test]
+fn test_reloc_look_after_an_accepted_sweep_does_not_turn() {
+    use navette_runtime::slam::RelocLook;
+    let tmp = tmp_dir("reloc-sweep-ok");
+    let cfg = slam_cfg(&tmp);
+    let relocalising = Arc::new(AtomicBool::new(true)); // the sweep's look is relocalising
+    let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+    let shadow = LookShadow::new(&relocalising, &calls, None);
+    let needs = shadow.needs.clone();
+    let sh: Arc<Mutex<Box<dyn Slam>>> = Arc::new(Mutex::new(Box::new(shadow)));
+    let nav = FakeNavigator::new(true, 0.1, 0.0);
+    let rec = nav.record.clone();
+    let mut look = RelocLook::new(Box::new(nav), sh, &cfg.slam, Box::new(|| true), false).after_sweep();
+    let scan = seq().scan(0);
+    for k in 0..3 {
+        let out = look.step(k as f64, 0.1, [0.0, 0.0, 0.3], &scan, 0.3, 0.0, 0.0, 0.0, 0.0);
+        assert!((out.v, out.w, out.state.as_str()) == (0.0, 0.0, "RELOC")); // holds while it relocalises
+    }
+    needs.store(false, Ordering::SeqCst); // accepted: the chunk is placed
+    relocalising.store(false, Ordering::SeqCst);
+    look.step(3.0, 0.1, [0.0, 0.0, 0.3], &scan, 0.3, 0.0, 0.0, 0.0, 0.0);
+    assert!(look.done && calls.lock().unwrap().is_empty()); // no turn, no new look
+    assert_eq!(rec.lock().unwrap().steps.len(), 1); // the navigator drives
+}
+
+/// RelocLook after a sweep not accepted: the turn resumes the sweep's look (look_deg), then relocalises.
+#[test]
+fn test_reloc_look_after_a_failed_sweep_turns_and_resumes_its_look() {
+    use navette_runtime::slam::RelocLook;
+    let tmp = tmp_dir("reloc-sweep-fail");
+    let mut cfg = slam_cfg(&tmp);
+    cfg.slam.look_deg = 180.0;
+    let relocalising = Arc::new(AtomicBool::new(false));
+    let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sh: Arc<Mutex<Box<dyn Slam>>> =
+        Arc::new(Mutex::new(Box::new(LookShadow::new(&relocalising, &calls, None))));
+    let mut look = RelocLook::new(
+        Box::new(FakeNavigator::new(true, 0.1, 0.0)),
+        sh,
+        &cfg.slam,
+        Box::new(|| true),
+        false,
+    )
+    .after_sweep();
+    let scan = seq().scan(0);
+    let (mut th, mut t, mut n) = (0.3, 0.0, 0usize);
+    while !look.done {
+        let out = look.step(t, 0.1, [0.0, 0.0, th], &scan, 0.3, 0.0, 0.0, 0.0, 0.0);
+        if !look.done {
+            assert!(out.w == cfg.slam.look_w && out.v == 0.0);
+        }
+        th += 0.04;
+        t += 0.1;
+        n += 1;
+    }
+    assert_eq!(*calls.lock().unwrap(), ["resume [0.0, 0.0, 0.3]", "end"]);
+    assert!((n as f64 * 0.04 - 180f64.to_radians()).abs() < 0.1); // look_deg turned
+}
+
+/// The shadow's side: a sweep not accepted is kept; the turn resumes it (its views first, the turn's after);
+/// still not accepted, the run's chunk stays unplaced and maps on, as after a failed turn. Without a failed
+/// look, resume_look begins a fresh one.
+#[test]
+fn test_a_failed_sweep_is_resumed_by_the_turn_with_its_views() {
+    let tmp = tmp_dir("sweep-resume");
+    let cfg = slam_cfg(&tmp);
+    let s = seq();
+    let mut a = shadow(&cfg, "run1", quiet());
+    feed(&a, 0, Some(200));
+    a.save().unwrap();
+    let b = shadow(&cfg, "run2", quiet());
+    assert!(b.needs_reloc());
+    let calls: Arc<Mutex<Vec<Vec<Rel>>>> = Arc::default();
+    let c2 = calls.clone();
+    b.with_core(|c| {
+        c.hooks.relocalisers.votes = Some(Arc::new(
+            move |_: &PlaceDB, views: &[View], _: Option<&FloorCamera>| {
+                c2.lock().unwrap().push(views.iter().map(|v| v.rel).collect());
+                Ok(result(false, "3 agreeing views < 4", None, 3, 3))
+            },
+        ))
+    });
+    let anchor = s.odom[0];
+    b.begin_look(anchor).unwrap();
+    // the head sweep: the camera turns -60 .. +60 deg in the base, the base does not move
+    let still = |i: usize| {
+        args(
+            s,
+            i,
+            s.odom[0],
+            -1.05 + 0.07 * i as f64,
+            Some(gray(64, 36, 128)),
+            false,
+        )
+    };
+    for i in 0..30 {
+        b.step(still(i)).unwrap();
+    }
+    b.end_look().unwrap();
+    let sweep = calls.lock().unwrap()[0].clone();
+    assert!(
+        sweep.len() >= 4 && chunk_t(&b).is_none() && b.needs_reloc(),
+        "{sweep:?}"
+    );
+    // the turn: the base turns on from where the sweep ended, the head ahead
+    let at = [anchor[0], anchor[1], anchor[2] + 1.0];
+    b.resume_look(at).unwrap();
+    for i in 30..60 {
+        let odom = [anchor[0], anchor[1], anchor[2] + 1.0 + 0.1 * (i - 30) as f64];
+        b.step(args(s, i, odom, 0.0, Some(gray(64, 36, 128)), false))
+            .unwrap();
+    }
+    b.end_look().unwrap();
+    let both = calls.lock().unwrap()[1].clone();
+    assert!(
+        both.len() > sweep.len() && both[..sweep.len()] == sweep[..],
+        "{both:?}"
+    ); // the sweep's views kept
+    let anchor_kept = b.with_core(|c| c.failed_look.as_ref().map(|l| l.anchor));
+    assert_eq!(anchor_kept, Some(anchor)); // the sweep's anchor: its views' headings are relative to it
+                                           // still not accepted: one chunk, unplaced, mapping on (it retries while driving, as today)
+    let frames = b.with_core(|c| c.chunk().frames);
+    feed(&b, 60, Some(80));
+    assert!(chunk_t(&b).is_none() && b.with_core(|c| c.chunks.len() == 1 && c.chunk().frames > frames));
+    // no failed look: resume_look is begin_look
+    let fresh = shadow(&cfg, "run3", quiet());
+    fresh.resume_look([0.5, 0.0, 0.2]).unwrap();
+    assert!(fresh.with_core(|c| c
+        .look
+        .as_ref()
+        .is_some_and(|l| l.anchor == [0.5, 0.0, 0.2] && l.views.is_empty())));
+}
+
+/// A head that turns at once (the microduck's sweep, its moves instant).
+struct SweepHead(Arc<Mutex<f64>>);
+
+impl Head for SweepHead {
+    fn move_s(&self) -> f64 {
+        0.1
+    }
+    fn look_down(&mut self) {}
+    fn look_back(&mut self) {
+        *self.0.lock().unwrap() = 0.0;
+    }
+    fn is_back(&mut self) -> bool {
+        *self.0.lock().unwrap() == 0.0
+    }
+    fn glances(&self) -> bool {
+        false
+    }
+    fn look_yaw(&mut self, yaw: f64) -> bool {
+        *self.0.lock().unwrap() = yaw;
+        true
+    }
+}
+
+/// The relocalise mode with `reloc_look = "sweep"`: the START survey's sweep is the look (begun at its first
+/// still frame, ended with it); accepted, it stops without turning; not accepted, it turns look_deg, the turn
+/// resuming the sweep's look.
+fn sweep_reloc_mode(accepted: bool) -> (Vec<String>, f64) {
+    let tmp = tmp_dir(if accepted {
+        "loop-sweep-ok"
+    } else {
+        "loop-sweep-fail"
+    });
+    let mut cfg = loop_cfg(&tmp);
+    cfg.survey = config::Survey {
+        enabled: true,
+        still_s: 0.3,
+        yaw_deg: 30.0,
+        yaw_rate_dps: 60.0,
+        settle_s: 0.2,
+        every_m: 100.0,
+        every_deg: 1000.0,
+        ..config::survey_off()
+    };
+    cfg.slam.reloc_look = "sweep".into();
+    cfg.slam.look_deg = 90.0;
+    cfg.slam.live = false; // the fake shadow has no live part
+    let (logs, _) = logger();
+    let relocalising = Arc::new(AtomicBool::new(false));
+    let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sh: Arc<Mutex<Box<dyn Slam>>> = Arc::new(Mutex::new(Box::new(LookShadow::new(
+        &relocalising,
+        &calls,
+        Some(accepted),
+    ))));
+    let out = tmp.join("run");
+    std::fs::create_dir_all(&out).unwrap();
+    let head: Box<dyn Head> = Box::new(SweepHead(Arc::default()));
+    let mut r = LoopRun::with(cfg, &out, sh, logs, None, None, Some(head));
+    assert!(r.control(Control::Start {
+        mode: Some("relocalise".into())
+    }));
+    r.wait(
+        || r.ctrl().state() == CtrlState::Idle && !r.ctrl().reason().is_empty(),
+        "the stop",
+        30.0,
+    );
+    let turned = r.world.theta();
+    r.end();
+    let (_, rows) = read_csv(&out.join("steps.csv"));
+    assert!(rows.iter().any(|r| r["state"] == "SURVEY"));
+    let calls = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|c| c.split(' ').next().unwrap().to_owned())
+        .collect();
+    (calls, turned)
+}
+
+#[test]
+fn test_the_loop_relocalises_from_the_start_sweep_without_turning() {
+    let (calls, turned) = sweep_reloc_mode(true);
+    assert_eq!(calls, ["begin", "end"]);
+    assert!(turned.abs() < 5f64.to_radians(), "turned {turned}");
+}
+
+#[test]
+fn test_the_loop_turns_after_a_start_sweep_not_accepted() {
+    let (calls, turned) = sweep_reloc_mode(false);
+    assert_eq!(calls, ["begin", "end", "resume", "end"]);
+    assert!(turned.abs() > 60f64.to_radians(), "turned {turned}");
 }
