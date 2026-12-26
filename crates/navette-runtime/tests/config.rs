@@ -32,6 +32,37 @@ fn tmp_dir() -> PathBuf {
 }
 
 #[test]
+fn test_goal_margin_m_is_optional_and_reaches_the_planner() {
+    // absent (the reference robot): 0, the whole map, and left out of meta.json's dict as Python's
+    let cfg = config::load(robot_toml()).unwrap();
+    assert_eq!(cfg.perception.goal_margin_m, 0.0);
+    assert!(cfg.as_dict()["perception"].get("goal_margin_m").is_none());
+    assert_eq!(
+        navette_runtime::nav_loop::navigator_params(&cfg)
+            .frontier
+            .goal_margin_m,
+        0.0
+    );
+    // given: in the planner's parameters and in the dict
+    let text = std::fs::read_to_string(robot_toml()).unwrap();
+    let text = text.replacen("[perception]\n", "[perception]\ngoal_margin_m = 3.0\n", 1);
+    let on = config::parse(&text, robot_toml()).unwrap();
+    assert_eq!(
+        navette_runtime::nav_loop::navigator_params(&on)
+            .frontier
+            .goal_margin_m,
+        3.0
+    );
+    assert_eq!(on.as_dict()["perception"]["goal_margin_m"], 3.0);
+    // checked as the others: finite and >= 0
+    let bad = text.replace("goal_margin_m = 3.0", "goal_margin_m = -1.0");
+    assert!(config::parse(&bad, robot_toml())
+        .unwrap_err()
+        .0
+        .contains("goal_margin_m"));
+}
+
+#[test]
 fn test_reachy_poussah_values() {
     let cfg = config::load(robot_toml()).unwrap();
     assert!(cfg.robot.name == "reachy_poussah" && cfg.robot.adapter == "navette.robots.reachy_poussah");

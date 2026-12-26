@@ -90,6 +90,13 @@ pub struct FrontierParams {
     /// 1, 2026-11-29: with only banned frontiers left the planner retried the oldest at once, and two unreachable
     /// doorway targets alternated every target_timeout_s, the robot turning between them.
     pub give_up_bans: u32,
+    /// Goal mode plans on the box of what is known (cells seen, driven, or observed by the saved map), the robot
+    /// and the goal, widened by this (m), instead of the whole grid ([`Window::goal`]); 0: the whole grid. Every
+    /// obstacle, prior and costly cell is inside that box, so the costs inside it are those of the whole grid and
+    /// the plan is the same, unless its path would leave the box: a way round more than this beyond anything
+    /// seen. Microduck, 2026-12-17: the goal search over a whole 24 m grid (480 x 480 cells) took 0.6-1 s a plan
+    /// on the RK3566, longer than the controller's 0.6 s watchdog, which stopped the robot.
+    pub goal_margin_m: f64,
 }
 
 impl Default for FrontierParams {
@@ -112,6 +119,7 @@ impl Default for FrontierParams {
             near_m: 0.0,
             near_timeout_s: 0.0,
             give_up_bans: 0,
+            goal_margin_m: 0.0,
         }
     }
 }
@@ -137,6 +145,7 @@ impl FrontierParams {
             ("gain_k", self.gain_k),
             ("near_m", self.near_m),
             ("near_timeout_s", self.near_timeout_s),
+            ("goal_margin_m", self.goal_margin_m),
         ] {
             params::non_negative(&format!("FrontierParams.{name}"), value)?;
         }
@@ -567,7 +576,7 @@ impl FrontierPlanner {
     }
 
     /// Goal mode: go to `goal` ((x, y) fixed frame, heading rad) instead of exploring; None: explore. The
-    /// next plan plans to it: on the whole grid, unknown cells traversable (the live map is empty at a START),
+    /// next plan plans to it: on the grid (or the known part of it and goal_margin_m around: FrontierParams::goal_margin_m), unknown cells traversable (the live map is empty at a START),
     /// the grid's prior (a saved map's walls, [`OccupancyGrid::set_prior`]) a cost where the scans have not
     /// seen the cell free (PRIOR_K). Moving the goal by less than GOAL_AT_M (a refined placement) keeps the
     /// current path until the next plan.
@@ -883,7 +892,7 @@ impl FrontierPlanner {
         (trav, cost, in_disk)
     }
 
-    /// Goal mode's plan ([`Self::set_goal`]): on the whole grid, unknown cells traversable, its prior walls a
+    /// Goal mode's plan ([`Self::set_goal`]): on the grid (or the known part of it and goal_margin_m around: FrontierParams::goal_margin_m), unknown cells traversable, its prior walls a
     /// cost; arrived within GOAL_AT_M of the goal (and still arrived up to GOAL_LEAVE_M); a goal cell too near an
     /// obstacle moves to the nearest
     /// traversable cell within GOAL_SNAP_M; no path (obstacles of this run, or the goal outside the grid):
@@ -906,7 +915,11 @@ impl FrontierPlanner {
         }
         self.arrived = false;
         self.target = Some(g);
-        let Some(win) = Window::whole(grid, pose) else {
+        let margin = match self.params.goal_margin_m {
+            m if m > 0.0 => m,
+            _ => f64::INFINITY,
+        };
+        let Some(win) = Window::goal(grid, pose, g, margin) else {
             (self.path, self.target) = (None, None);
             return;
         };
@@ -939,9 +952,11 @@ impl FrontierPlanner {
         // gap of the saved map's dotted walls, round the outside and back in through another (9.7 m, 241 of its
         // 298 points on cells unknown to the live map). The saved walls cost within clear + PRIOR_WALL_EXTRA_M:
         // gaps up to ~0.56 m in the voted walls are closed, real doorways (>= 0.7 m) stay open.
-        let (l, thr, prior) = (grid.log_odds(), grid.params().thr as f32, grid.prior());
+        let (l, thr) = (grid.log_odds(), grid.params().thr as f32);
+        // the prior's cells of the window (all of them: the window holds every cell the saved map observed)
+        let prior: Vec<u8> = (0..h * w).map(|c| grid.prior()[win.index(grid, c)]).collect();
         let wall: Vec<bool> = (0..h * w)
-            .map(|c| prior[c] == PRIOR_WALL && l[c] >= -thr)
+            .map(|c| prior[c] == PRIOR_WALL && l[win.index(grid, c)] >= -thr)
             .collect();
         if prior.iter().any(|&v| v != PRIOR_NONE) {
             let d_wall = distance_transform(&wall, h, w);
@@ -958,8 +973,10 @@ impl FrontierPlanner {
                 }
             }
         }
+        // the goal's cell in the window (which holds it whenever it is in the grid)
         let gij = grid.cell(g);
-        let target = (gij.iter().all(|&c| c >= 0 && c < grid.n() as i64)).then(|| {
+        let gij = [gij[0] - win.lo[0] as i64, gij[1] - win.lo[1] as i64];
+        let target = (gij[0] >= 0 && gij[0] < h as i64 && gij[1] >= 0 && gij[1] < w as i64).then(|| {
             let gc = gij[0] as usize * w + gij[1] as usize;
             if trav[gc] {
                 return Some(gc);
@@ -1140,27 +1157,59 @@ impl Window {
         })
     }
 
-    /// Goal mode: the whole grid (a goal may lie beyond what this START has seen); its prior (a saved map's
-    /// walls) is a cost of the plan, not an obstacle ([`FrontierPlanner::path_to_goal`]). None before the
-    /// first update or with the robot outside the grid.
-    fn whole(grid: &OccupancyGrid, pose: Pose2) -> Option<Self> {
+    /// Goal mode: the box of the known cells (seen, driven, or observed by the saved map), the robot and the goal
+    /// (if in the grid), widened by `margin` (m; infinite: the whole grid), within the grid: a goal may lie beyond
+    /// what this START has seen ([`FrontierParams::goal_margin_m`]). Its prior (a saved map's walls) is a cost of the plan, not an obstacle
+    /// ([`FrontierPlanner::path_to_goal`]). None before the first update or with the robot outside the grid.
+    fn goal(grid: &OccupancyGrid, pose: Pose2, goal: Point2, margin: f64) -> Option<Self> {
         grid.origin()?;
-        let n = grid.n();
+        let (n, l, thr) = (grid.n(), grid.log_odds(), grid.params().thr as f32);
+        let inside = |ij: [i64; 2]| ij.iter().all(|&c| c >= 0 && c < n as i64);
         let rij = grid.cell([pose.x, pose.y]);
-        if rij.iter().any(|&c| c < 0 || c >= n as i64) {
+        if !inside(rij) {
             return None;
         }
-        let (obst, free) = grid.masks();
+        let (prior, driven, forbidden) = (grid.prior(), grid.driven(), grid.forbidden());
+        let (mut min, mut max) = (
+            [rij[0] as usize, rij[1] as usize],
+            [rij[0] as usize, rij[1] as usize],
+        );
+        let gij = grid.cell(goal);
+        if inside(gij) {
+            min = [min[0].min(gij[0] as usize), min[1].min(gij[1] as usize)];
+            max = [max[0].max(gij[0] as usize), max[1].max(gij[1] as usize)];
+        }
+        for k in 0..n * n {
+            if l[k] > thr || l[k] < -thr || prior[k] != PRIOR_NONE || driven[k] || forbidden[k] {
+                let (i, j) = (k / n, k % n);
+                min = [min[0].min(i), min[1].min(j)];
+                max = [max[0].max(i), max[1].max(j)];
+            }
+        }
+        let m = (margin / grid.params().res).ceil() as usize;
+        let lo = [0, 1].map(|a| min[a].saturating_sub(m));
+        let hi = [0, 1].map(|a| max[a].saturating_add(m).saturating_add(1).min(n));
+        let (h, w) = (hi[0] - lo[0], hi[1] - lo[1]);
+        let crop = |pick: &dyn Fn(usize) -> bool| -> Vec<bool> {
+            (0..h * w)
+                .map(|c| pick((lo[0] + c / w) * n + lo[1] + c % w))
+                .collect()
+        };
         Some(Self {
-            lo: [0, 0],
-            h: n,
-            w: n,
-            robot: [rij[0] as usize, rij[1] as usize],
-            obst,
-            free,
-            costly: grid.forbidden().to_vec(),
-            driven: grid.driven().to_vec(),
+            lo,
+            h,
+            w,
+            robot: [rij[0] as usize - lo[0], rij[1] as usize - lo[1]],
+            obst: crop(&|k| l[k] > thr),
+            free: crop(&|k| l[k] < -thr),
+            costly: crop(&|k| forbidden[k]),
+            driven: crop(&|k| driven[k]),
         })
+    }
+
+    /// The grid's row-major index of the window cell of row-major index `c`.
+    fn index(&self, grid: &OccupancyGrid, c: usize) -> usize {
+        (self.lo[0] + c / self.w) * grid.n() + self.lo[1] + c % self.w
     }
 
     /// Fixed-frame centre of the window cell of row-major index `c`.
@@ -1235,6 +1284,36 @@ mod tests {
             !crossing.is_empty() && crossing.iter().all(|q| q[1] > 1.2),
             "{crossing:?}"
         );
+    }
+
+    #[test]
+    fn goal_mode_plans_on_the_known_box_and_its_margin_as_on_the_whole_grid() {
+        // Microduck, 2026-12-17: the whole 24 m grid took 0.6-1 s a plan on the RK3566. The test room in a 24 m
+        // grid: the window is the room (2.2 m) and goal_margin_m (3 m) around it, and the path is the whole grid's.
+        let g = super::super::test_room_in(24.0, 0.8);
+        let params = FrontierParams {
+            goal_margin_m: 3.0,
+            ..Default::default()
+        };
+        let p = FrontierPlanner::new(params).unwrap();
+        let pose = Pose2::new(0.0, 0.0, 0.0);
+        for goal in [[2.2, 0.0], [-0.5, 0.5], [1.5, -2.5]] {
+            let boxed = Window::goal(&g, pose, goal, params.goal_margin_m).unwrap();
+            let whole = Window::goal(&g, pose, goal, f64::INFINITY).unwrap();
+            assert!(boxed.h < 200 && boxed.w < 200 && (whole.h, whole.w) == (g.n(), g.n()));
+            let on_box = p.path_to_goal(&boxed, &g, pose, &[], 0.0, goal);
+            assert!(on_box.is_some(), "{goal:?}");
+            assert_eq!(
+                on_box,
+                p.path_to_goal(&whole, &g, pose, &[], 0.0, goal),
+                "{goal:?}"
+            );
+        }
+        // a goal far beyond what was seen: the window reaches it
+        let mut far = FrontierPlanner::new(params).unwrap();
+        far.set_goal(Some(([9.0, 0.0], 0.0)));
+        far.plan(0.0, pose, &g, &[], 0.0);
+        assert!(distance(*far.path().expect("a path").last().unwrap(), [9.0, 0.0]) < 0.05);
     }
 
     #[test]

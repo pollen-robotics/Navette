@@ -87,6 +87,7 @@ impl PyFrontierParams {
             near_m: self.near_m,
             near_timeout_s: self.near_timeout_s,
             give_up_bans: self.give_up_bans,
+            goal_margin_m: 0.0, // Rust runtime only ([perception] goal_margin_m): the whole grid here
         };
         p.validate().map_err(param_err)?;
         Ok(p)

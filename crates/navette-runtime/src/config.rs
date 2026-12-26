@@ -64,6 +64,9 @@ pub struct Perception {
     pub near_n: i64,
     pub pose_at_capture: bool,
     pub map_size_m: f64,
+    /// Goal mode plans on what is known and this much (m) around it, not the whole map
+    /// (`FrontierParams::goal_margin_m`). Optional, Rust runtime only: absent = 0, the whole map.
+    pub goal_margin_m: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -271,12 +274,18 @@ impl Config {
     }
 
     /// Python's `dataclasses.asdict(cfg)`, for meta.json. `survey` (Rust only) is left out when off and as
-    /// an absent table leaves it, so that a config without one gives Python's dict.
+    /// an absent table leaves it, and `perception.goal_margin_m` (Rust only) when 0, so that a config without
+    /// them gives Python's dict.
     pub fn as_dict(&self) -> serde_json::Value {
         let mut v = serde_json::to_value(self).expect("a config serialises");
         if self.survey == survey_off() {
             if let serde_json::Value::Object(m) = &mut v {
                 m.shift_remove("survey");
+            }
+        }
+        if self.perception.goal_margin_m == 0.0 {
+            if let Some(serde_json::Value::Object(m)) = v.get_mut("perception") {
+                m.shift_remove("goal_margin_m");
             }
         }
         v
@@ -347,6 +356,7 @@ const SECTIONS: [(&str, &[(&str, Kind)]); 11] = [
             ("near_n", Int),
             ("pose_at_capture", Bool),
             ("map_size_m", Float),
+            ("goal_margin_m", Float),
         ],
     ),
     ("camera", &[("body_z", Float), ("blind_m", Float)]),
@@ -715,6 +725,11 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
         return Err(ConfigError(format!("{shown}: {}", parts.join("; "))));
     }
     let err = |e: String| ConfigError(format!("{shown}: {e}"));
+    // [perception] goal_margin_m may be left out (Rust runtime only): 0, the whole map, as before it existed
+    let mut raw = raw;
+    if let Some(toml::Value::Table(t)) = raw.get_mut("perception") {
+        t.entry("goal_margin_m").or_insert(toml::Value::Float(0.0));
+    }
     let mut tables = Vec::new();
     for (name, fields) in SECTIONS {
         tables.push(section(name, fields, &raw[name]).map_err(err)?);
@@ -850,6 +865,7 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
             near_n: i(perception, "near_n"),
             pose_at_capture: b(perception, "pose_at_capture"),
             map_size_m: f(perception, "map_size_m"),
+            goal_margin_m: f(perception, "goal_margin_m"),
         },
         camera: CameraCfg {
             body_z: f(camera, "body_z"),

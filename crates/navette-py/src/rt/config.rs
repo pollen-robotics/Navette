@@ -55,9 +55,10 @@ fn py_repr<'py, T: IntoPyObject<'py>>(py: Python<'py>, v: T) -> PyResult<String>
 }
 
 /// One section class: `$py` holds the Rust struct; the constructor takes every field (keywords allowed),
-/// the fields are read-only attributes.
+/// the fields are read-only attributes. `+ { field: value }` after the list: Rust-only fields, not in Python,
+/// set to these values.
 macro_rules! section {
-    ($py:ident, $rs:ident, $name:literal, [$($f:ident : $t:ty),* $(,)?]) => {
+    ($py:ident, $rs:ident, $name:literal, [$($f:ident : $t:ty),* $(,)?] $(+ { $($ef:ident : $ev:expr),* })?) => {
         #[pyclass(name = $name, module = "navette.config", frozen, eq)]
         #[derive(Clone, PartialEq)]
         pub struct $py(pub rc::$rs);
@@ -68,7 +69,7 @@ macro_rules! section {
             #[pyo3(signature = ($($f),*))]
             #[allow(clippy::too_many_arguments)]
             fn new($($f: $t),*) -> Self {
-                Self(rc::$rs { $($f: $f.into()),* })
+                Self(rc::$rs { $($f: $f.into(),)* $($($ef: $ev,)*)? })
             }
 
             $(
@@ -107,7 +108,7 @@ section!(PySafety, Safety, "Safety", [v_max: f64, decel: f64, base_lag_s: f64, u
     reverse_max: f64, step: f64, n_speeds: i64, no_floor_at_obstacle: bool,
     leave_close: bool]);
 section!(PyPerception, Perception, "Perception", [stale_s: f64, imu_max_age_s: f64, up_g_s: f64,
-    near_k: i64, near_n: i64, pose_at_capture: bool, map_size_m: f64]);
+    near_k: i64, near_n: i64, pose_at_capture: bool, map_size_m: f64] + { goal_margin_m: 0.0 });
 section!(PyCameraCfg, CameraCfg, "CameraCfg", [body_z: f64, blind_m: f64]);
 section!(PyExplore, Explore, "Explore", [v_set: Tup, near_known: bool, spin_flip_deg: f64,
     spin_lead_s: f64, spin_accel: f64, spin_w_min: f64, blocked_s: f64, blocked_progress: bool, progress_m: f64,

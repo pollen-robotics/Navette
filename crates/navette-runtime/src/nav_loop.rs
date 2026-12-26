@@ -788,6 +788,7 @@ pub fn navigator_params(cfg: &Config) -> NavigatorParts {
             near_m: NEAR_M,
             near_timeout_s: NEAR_TIMEOUT_S,
             give_up_bans: GIVE_UP_BANS,
+            goal_margin_m: cfg.perception.goal_margin_m,
             ..Default::default()
         },
         explore: ExploreParams {
