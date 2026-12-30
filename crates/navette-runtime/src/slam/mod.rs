@@ -271,6 +271,11 @@ impl Nav for RelocLook {
     fn observe(&mut self, t: f64, pose: [f64; 3], scan: &Scan, cam_h: f64) {
         self.nav.observe(t, pose, scan, cam_h)
     }
+    // the loop's [survey] switch (still frames only, unless map_moving) must reach the navigator once it
+    // drives: the trait's default ignores it, and START never unwraps a RelocLook
+    fn set_mapping(&mut self, on: bool) {
+        self.nav.set_mapping(on)
+    }
     fn set_request(&mut self, v: f64, w: f64, t: f64) {
         self.nav.set_request(v, w, t)
     }

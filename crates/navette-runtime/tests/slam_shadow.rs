@@ -1961,6 +1961,34 @@ fn test_reloc_look_after_an_accepted_sweep_does_not_turn() {
     assert_eq!(rec.lock().unwrap().steps.len(), 1); // the navigator drives
 }
 
+/// The loop's `[survey]` switch reaches the navigator through a RelocLook (START keeps the wrapper for the
+/// whole run): mapping off, a step adds nothing to the map; on, it does.
+#[test]
+fn test_reloc_look_forwards_set_mapping() {
+    use navette_runtime::slam::RelocLook;
+    let tmp = tmp_dir("reloc-mapping");
+    let cfg = slam_cfg(&tmp);
+    let relocalising = Arc::new(AtomicBool::new(false));
+    let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+    let shadow = LookShadow::new(&relocalising, &calls, None);
+    shadow.needs.store(false, Ordering::SeqCst); // the sweep was accepted: the navigator drives at once
+    let sh: Arc<Mutex<Box<dyn Slam>>> = Arc::new(Mutex::new(Box::new(shadow)));
+    let nav = nav_loop::new_navigator(&cfg, "explore", cfg.behaviour.forward_v, true).unwrap();
+    let mut look = RelocLook::new(Box::new(nav), sh, &cfg.slam, Box::new(|| true), false).after_sweep();
+    let known = |look: &RelocLook| {
+        let (obstacle, free) = look.nav.grid().unwrap().masks();
+        obstacle.iter().chain(&free).filter(|&&c| c).count()
+    };
+    let scan = seq().scan(0);
+    look.set_mapping(false);
+    look.step(0.0, 0.1, [0.0, 0.0, 0.0], &scan, 0.3, 0.0, 0.0, 0.0, 0.0);
+    assert!(look.done);
+    assert_eq!(known(&look), 0, "mapping off: nothing mapped");
+    look.set_mapping(true);
+    look.step(0.1, 0.1, [0.0, 0.0, 0.0], &scan, 0.3, 0.0, 0.0, 0.0, 0.0);
+    assert!(known(&look) > 0, "mapping on: the step mapped its frame");
+}
+
 /// RelocLook after a sweep not accepted: the turn resumes the sweep's look (look_deg), then relocalises.
 #[test]
 fn test_reloc_look_after_a_failed_sweep_turns_and_resumes_its_look() {
