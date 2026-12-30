@@ -275,6 +275,9 @@ robots that run it without Python. Each is off unless a robot's config asks for 
   for neither speed nor turn: every arc is refused, by the scan or by the map. For a false obstacle mapped just
   ahead, which no look from the navigation pose clears: on the microduck it stopped the exploration (2026-12-16).
   The navigator's clock leaves this look out too. Not tried on a robot yet.
+- **`[explore] target_timeout_s`** (optional, default 30, `FrontierParams::target_timeout_s`): a target not
+  reached in that time is banned; longer for a slow robot (microduck, 2026-12-30: ~0.10 m/s, 10-14 s of each
+  30 s turning, targets 3-4 m away banned in turn, back and forth across the room).
 - **Goto without SLAM**: offered without a SLAM shadow, the goal in the navigator's odometry frame
   (`Goto::update_odometry`); Python offers goto with a SLAM shadow only.
 - **`config::parse`**: a config's text, for a daemon that carries its robot config in its binary.

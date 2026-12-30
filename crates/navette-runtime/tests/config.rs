@@ -63,6 +63,34 @@ fn test_goal_margin_m_is_optional_and_reaches_the_planner() {
 }
 
 #[test]
+fn test_explore_target_timeout_s_is_optional_and_reaches_the_planner() {
+    // absent (the reference robot): 30 s, as before, and left out of meta.json's dict as Python's
+    let cfg = config::load(robot_toml()).unwrap();
+    assert_eq!(cfg.explore.target_timeout_s, 30.0);
+    assert!(cfg.as_dict()["explore"].get("target_timeout_s").is_none());
+    let timeout = |c: &config::Config| {
+        navette_runtime::nav_loop::navigator_params(c)
+            .frontier
+            .target_timeout_s
+    };
+    assert_eq!(timeout(&cfg), 30.0);
+    // given: in the planner's parameters and in the dict
+    let text = std::fs::read_to_string(robot_toml()).unwrap();
+    let text = text.replacen("[explore]\n", "[explore]\ntarget_timeout_s = 75.0\n", 1);
+    let on = config::parse(&text, robot_toml()).unwrap();
+    assert_eq!(timeout(&on), 75.0);
+    assert_eq!(on.as_dict()["explore"]["target_timeout_s"], 75.0);
+    // checked: > 0 (the core refuses 0)
+    for bad in ["0.0", "-1.0"] {
+        let t = text.replace("target_timeout_s = 75.0", &format!("target_timeout_s = {bad}"));
+        assert!(config::parse(&t, robot_toml())
+            .unwrap_err()
+            .0
+            .contains("target_timeout_s"));
+    }
+}
+
+#[test]
 fn test_slam_still_only_and_spin_deg_are_optional_and_checked() {
     // absent (the reference robot): every frame and 180 deg, as before, and left out of meta.json's dict
     let cfg = config::load(robot_toml()).unwrap();

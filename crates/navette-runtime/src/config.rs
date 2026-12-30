@@ -92,6 +92,11 @@ pub struct Explore {
     pub recover_hold_s: f64,
     pub look360_m: f64,
     pub look_again_m: f64,
+    /// s, a frontier target not reached after this long is banned (`FrontierParams::target_timeout_s`):
+    /// longer for a slow robot (Microduck, 2026-12-30: 0.10 m/s and 10-14 s of each 30 s turning, so targets
+    /// 3-4 m away timed out and it went back and forth between the ends of a room). Optional, Rust runtime
+    /// only: absent = 30, as before.
+    pub target_timeout_s: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -307,7 +312,8 @@ impl Config {
     }
 
     /// Python's `dataclasses.asdict(cfg)`, for meta.json. `survey` (Rust only) is left out when off and as
-    /// an absent table leaves it, `perception.goal_margin_m` (Rust only) when 0, and `slam.still_only` /
+    /// an absent table leaves it, `perception.goal_margin_m` (Rust only) when 0, `explore.target_timeout_s`
+    /// (Rust only) at 30, and `slam.still_only` /
     /// `slam.spin_deg` (Rust only) at false / 180, so that a config without them gives Python's dict.
     pub fn as_dict(&self) -> serde_json::Value {
         let mut v = serde_json::to_value(self).expect("a config serialises");
@@ -319,6 +325,11 @@ impl Config {
         if self.perception.goal_margin_m == 0.0 {
             if let Some(serde_json::Value::Object(m)) = v.get_mut("perception") {
                 m.shift_remove("goal_margin_m");
+            }
+        }
+        if self.explore.target_timeout_s == 30.0 {
+            if let Some(serde_json::Value::Object(m)) = v.get_mut("explore") {
+                m.shift_remove("target_timeout_s");
             }
         }
         if let Some(serde_json::Value::Object(m)) = v.get_mut("slam") {
@@ -427,6 +438,7 @@ const SECTIONS: [(&str, &[(&str, Kind)]); 11] = [
             ("recover_hold_s", Float),
             ("look360_m", Float),
             ("look_again_m", Float),
+            ("target_timeout_s", Float),
         ],
     ),
     (
@@ -533,7 +545,7 @@ fn positive(section: &str, key: &str) -> bool {
         "slam" => &["look_w", "look_deg", "view_deg", "spin_deg"],
         "perception" => &["stale_s", "imu_max_age_s", "near_k", "near_n", "map_size_m"],
         "camera" => &["body_z"],
-        "explore" => &["spin_w_min"],
+        "explore" => &["spin_w_min", "target_timeout_s"],
         "teleop" => &["timeout_s"],
         "controller" => &["v_max", "w_max", "cmd_hz", "start_timeout_s"],
         "page" => &["port"],
@@ -785,6 +797,10 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
     if let Some(toml::Value::Table(t)) = raw.get_mut("perception") {
         t.entry("goal_margin_m").or_insert(toml::Value::Float(0.0));
     }
+    // [explore] target_timeout_s may be left out (Rust runtime only): 30 s, as before it existed
+    if let Some(toml::Value::Table(t)) = raw.get_mut("explore") {
+        t.entry("target_timeout_s").or_insert(toml::Value::Float(30.0));
+    }
     // [slam] still_only, spin_deg and reloc_look may be left out (Rust runtime only): every frame, 180 deg and
     // a turn, as before
     if let Some(toml::Value::Table(t)) = raw.get_mut("slam") {
@@ -983,6 +999,7 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
             recover_hold_s: f(explore, "recover_hold_s"),
             look360_m: f(explore, "look360_m"),
             look_again_m: f(explore, "look_again_m"),
+            target_timeout_s: f(explore, "target_timeout_s"),
         },
         behaviour: Behaviour {
             default,
