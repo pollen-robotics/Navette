@@ -67,6 +67,13 @@ pub struct Perception {
     /// Goal mode plans on what is known and this much (m) around it, not the whole map
     /// (`FrontierParams::goal_margin_m`). Optional, Rust runtime only: absent = 0, the whole map.
     pub goal_margin_m: f64,
+    /// The step check (`pitch_check.rs`): a sustained pitch rise while driving marks the strip ahead costly
+    /// and asks for a look. Optional, Rust runtime only: absent = true, as before.
+    pub pitch_check: bool,
+    /// deg above the driving baseline that the step check counts as a step (`PitchCheck::with_threshold`):
+    /// higher for a gait that sways (Microduck, 2026-12-30: 6 fired 6-7 times on flat tiles in 3 minutes).
+    /// Optional, Rust runtime only: absent = 6 (`pitch_check::THR_DEG`), as before.
+    pub pitch_check_deg: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -312,7 +319,8 @@ impl Config {
     }
 
     /// Python's `dataclasses.asdict(cfg)`, for meta.json. `survey` (Rust only) is left out when off and as
-    /// an absent table leaves it, `perception.goal_margin_m` (Rust only) when 0, `explore.target_timeout_s`
+    /// an absent table leaves it, `perception.goal_margin_m` (Rust only) when 0, `perception.pitch_check` /
+    /// `perception.pitch_check_deg` (Rust only) at true / 6, `explore.target_timeout_s`
     /// (Rust only) at 30, and `slam.still_only` /
     /// `slam.spin_deg` (Rust only) at false / 180, so that a config without them gives Python's dict.
     pub fn as_dict(&self) -> serde_json::Value {
@@ -325,6 +333,14 @@ impl Config {
         if self.perception.goal_margin_m == 0.0 {
             if let Some(serde_json::Value::Object(m)) = v.get_mut("perception") {
                 m.shift_remove("goal_margin_m");
+            }
+        }
+        if let Some(serde_json::Value::Object(m)) = v.get_mut("perception") {
+            if self.perception.pitch_check {
+                m.shift_remove("pitch_check");
+            }
+            if self.perception.pitch_check_deg == crate::pitch_check::THR_DEG {
+                m.shift_remove("pitch_check_deg");
             }
         }
         if self.explore.target_timeout_s == 30.0 {
@@ -418,6 +434,8 @@ const SECTIONS: [(&str, &[(&str, Kind)]); 11] = [
             ("pose_at_capture", Bool),
             ("map_size_m", Float),
             ("goal_margin_m", Float),
+            ("pitch_check", Bool),
+            ("pitch_check_deg", Float),
         ],
     ),
     ("camera", &[("body_z", Float), ("blind_m", Float)]),
@@ -543,7 +561,14 @@ fn positive(section: &str, key: &str) -> bool {
     let keys: &[&str] = match section {
         "safety" => &["v_max", "decel", "step", "n_speeds"],
         "slam" => &["look_w", "look_deg", "view_deg", "spin_deg"],
-        "perception" => &["stale_s", "imu_max_age_s", "near_k", "near_n", "map_size_m"],
+        "perception" => &[
+            "stale_s",
+            "imu_max_age_s",
+            "near_k",
+            "near_n",
+            "map_size_m",
+            "pitch_check_deg",
+        ],
         "camera" => &["body_z"],
         "explore" => &["spin_w_min", "target_timeout_s"],
         "teleop" => &["timeout_s"],
@@ -796,6 +821,10 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
     let mut raw = raw;
     if let Some(toml::Value::Table(t)) = raw.get_mut("perception") {
         t.entry("goal_margin_m").or_insert(toml::Value::Float(0.0));
+        // pitch_check / pitch_check_deg likewise: on at 6 deg, as before they existed
+        t.entry("pitch_check").or_insert(toml::Value::Boolean(true));
+        t.entry("pitch_check_deg")
+            .or_insert(toml::Value::Float(crate::pitch_check::THR_DEG));
     }
     // [explore] target_timeout_s may be left out (Rust runtime only): 30 s, as before it existed
     if let Some(toml::Value::Table(t)) = raw.get_mut("explore") {
@@ -974,6 +1003,8 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
             pose_at_capture: b(perception, "pose_at_capture"),
             map_size_m: f(perception, "map_size_m"),
             goal_margin_m: f(perception, "goal_margin_m"),
+            pitch_check: b(perception, "pitch_check"),
+            pitch_check_deg: f(perception, "pitch_check_deg"),
         },
         camera: CameraCfg {
             body_z: f(camera, "body_z"),

@@ -2,7 +2,7 @@
 //! `python/navette/runtime/pitch_check.py` (read it for the measurements behind the thresholds).
 //!
 //! PitchCheck: the camera pitch above its running baseline (the median of the last BASE_S of driving) by
-//! more than THR_DEG for HOLD_S. When it fires, the runtime marks a strip just ahead of the robot costly in
+//! more than a threshold (THR_DEG unless `[perception] pitch_check_deg` sets it) for HOLD_S. When it fires, the runtime marks a strip just ahead of the robot costly in
 //! the navigator's map (zone_ahead, OccupancyGrid::forbid).
 
 use std::collections::VecDeque;
@@ -21,6 +21,8 @@ pub struct PitchCheck {
     samples: VecDeque<(f64, f64)>,
     above_since: Option<f64>,
     last_fire: f64,
+    /// deg above the baseline that counts as a step (THR_DEG by default)
+    thr_deg: f64,
     /// the last step's pitch above the baseline (deg)
     pub excess: f64,
 }
@@ -33,10 +35,17 @@ impl Default for PitchCheck {
 
 impl PitchCheck {
     pub fn new() -> Self {
+        Self::with_threshold(THR_DEG)
+    }
+
+    /// A check with its own threshold (deg above the baseline): higher for a gait whose sway swings the
+    /// pitch on a flat floor (Microduck, 2026-12-30: 6 deg fired 6-7 times in 3 minutes on flat tiles).
+    pub fn with_threshold(thr_deg: f64) -> Self {
         Self {
             samples: VecDeque::new(),
             above_since: None,
             last_fire: f64::NEG_INFINITY,
+            thr_deg,
             excess: 0.0,
         }
     }
@@ -62,7 +71,7 @@ impl PitchCheck {
         p.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let base = p[p.len() / 2];
         self.excess = pitch_deg - base;
-        if self.excess <= THR_DEG {
+        if self.excess <= self.thr_deg {
             self.above_since = None;
             return false;
         }

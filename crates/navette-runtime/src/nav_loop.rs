@@ -1617,7 +1617,7 @@ pub fn run(
         let mut w0: Option<f64> = None;
         let mut mount_checked = false;
         let mut idle_since: Option<f64> = None; // frame time the controller became IDLE (IDLE_SAVE_S)
-        let mut pitch_check = PitchCheck::new();
+        let mut pitch_check = PitchCheck::with_threshold(cfg.perception.pitch_check_deg);
         let mut stuck_check = StuckCheck::new();
         {
             let mut st = locked(&status);
@@ -2090,7 +2090,10 @@ pub fn run(
                 }
             }
             // a step the base cannot climb (runtime.pitch_check): the strip ahead costly before this step
-            if pitch_check.update(t, pitch_down_deg(&up_c), ctrl.state() == CtrlState::Driving) {
+            // ([perception] pitch_check false: never)
+            if cfg.perception.pitch_check
+                && pitch_check.update(t, pitch_down_deg(&up_c), ctrl.state() == CtrlState::Driving)
+            {
                 // (a test double may have none)
                 let zone = zone_ahead(x, y, th, cfg.footprint.radius, ZONE_RES);
                 let n = grid_map_mut(nav.as_mut(), |g| g.map_or(0, |g| g.forbid(&zone)));

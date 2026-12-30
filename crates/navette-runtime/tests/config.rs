@@ -63,6 +63,34 @@ fn test_goal_margin_m_is_optional_and_reaches_the_planner() {
 }
 
 #[test]
+fn test_perception_pitch_check_is_optional_and_checked() {
+    // absent (the reference robot): on at 6 deg, as before, and left out of meta.json's dict as Python's
+    let cfg = config::load(robot_toml()).unwrap();
+    assert!(cfg.perception.pitch_check);
+    assert_eq!(cfg.perception.pitch_check_deg, 6.0);
+    let p = &cfg.as_dict()["perception"];
+    assert!(p.get("pitch_check").is_none() && p.get("pitch_check_deg").is_none());
+    // given: read and in the dict
+    let text = std::fs::read_to_string(robot_toml()).unwrap();
+    let text = text.replacen(
+        "[perception]\n",
+        "[perception]\npitch_check = false\npitch_check_deg = 14.0\n",
+        1,
+    );
+    let on = config::parse(&text, robot_toml()).unwrap();
+    assert!(!on.perception.pitch_check);
+    assert_eq!(on.perception.pitch_check_deg, 14.0);
+    assert_eq!(on.as_dict()["perception"]["pitch_check"], false);
+    assert_eq!(on.as_dict()["perception"]["pitch_check_deg"], 14.0);
+    // checked: > 0
+    let bad = text.replace("pitch_check_deg = 14.0", "pitch_check_deg = 0.0");
+    assert!(config::parse(&bad, robot_toml())
+        .unwrap_err()
+        .0
+        .contains("pitch_check_deg"));
+}
+
+#[test]
 fn test_explore_target_timeout_s_is_optional_and_reaches_the_planner() {
     // absent (the reference robot): 30 s, as before, and left out of meta.json's dict as Python's
     let cfg = config::load(robot_toml()).unwrap();

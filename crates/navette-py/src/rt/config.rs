@@ -108,7 +108,7 @@ section!(PySafety, Safety, "Safety", [v_max: f64, decel: f64, base_lag_s: f64, u
     reverse_max: f64, step: f64, n_speeds: i64, no_floor_at_obstacle: bool,
     leave_close: bool]);
 section!(PyPerception, Perception, "Perception", [stale_s: f64, imu_max_age_s: f64, up_g_s: f64,
-    near_k: i64, near_n: i64, pose_at_capture: bool, map_size_m: f64] + { goal_margin_m: 0.0 });
+    near_k: i64, near_n: i64, pose_at_capture: bool, map_size_m: f64] + { goal_margin_m: 0.0, pitch_check: true, pitch_check_deg: 6.0 });
 section!(PyCameraCfg, CameraCfg, "CameraCfg", [body_z: f64, blind_m: f64]);
 section!(PyExplore, Explore, "Explore", [v_set: Tup, near_known: bool, spin_flip_deg: f64,
     spin_lead_s: f64, spin_accel: f64, spin_w_min: f64, blocked_s: f64, blocked_progress: bool, progress_m: f64,

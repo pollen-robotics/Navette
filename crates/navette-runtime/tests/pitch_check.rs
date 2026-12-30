@@ -48,6 +48,23 @@ fn test_fires_on_a_sustained_rise_only() {
     );
 }
 
+/// A raised threshold (`[perception] pitch_check_deg`): a rise that fires the default 6 deg check does not
+/// fire one at 14 deg; a larger one still does.
+#[test]
+fn test_a_raised_threshold_ignores_a_rise_the_default_fires_on() {
+    let normal = vec![19.0; n(10.0)];
+    let rise = vec![19.0 + 10.0; n(2.5)]; // +10 deg for 2.5 s: fires at 6 deg
+    let mut default = PitchCheck::new();
+    feed(&mut default, &normal, 0.0, true);
+    assert_eq!(feed(&mut default, &rise, 10.0, true).len(), 1);
+    let mut raised = PitchCheck::with_threshold(14.0);
+    feed(&mut raised, &normal, 0.0, true);
+    assert!(feed(&mut raised, &rise, 10.0, true).is_empty());
+    feed(&mut raised, &normal, 12.5, true); // back to normal: the baseline is 19 again
+    assert_eq!(feed(&mut raised, &vec![19.0 + 16.0; n(2.5)], 22.5, true).len(), 1);
+    // +16 deg: fires
+}
+
 #[test]
 fn test_fires_again_only_after_the_cooldown() {
     let mut check = PitchCheck::new();
