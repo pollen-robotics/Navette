@@ -166,6 +166,12 @@ pub struct Slam {
     /// looks around with its head while its base stays put (Microduck: its survey sweeps never closed a spin,
     /// 2026-12-30). Optional, Rust runtime only: absent = false, the base's turn only, as before.
     pub spin_camera: bool,
+    /// When the scan refinement of an accepted image vote is not used (its two fits disagree), keep fitting
+    /// the chunk in the saved map on later disjoint stretches of ~1 m driven; two in a row that agree (and
+    /// stay within 1 m of the vote) confirm its place, so it merges (Microduck 2026-12-30: a retry's halves
+    /// disagreed by 2.62 m and the run was saved unmerged). Optional, Rust runtime only: absent = false, the
+    /// chunk stays unconfirmed, as before.
+    pub confirm_later: bool,
     /// How a START that must relocalise looks: "turn" turns the body in place `look_deg` (as before it
     /// existed); "sweep" relocalises from the START survey's head sweep first and turns `look_deg` only if
     /// that is not accepted, the turn's views added to the sweep's (needs `[survey]` on with `yaw_deg` > 0).
@@ -190,6 +196,7 @@ pub fn slam_off() -> Slam {
         still_only: false,
         spin_deg: 180.0,
         spin_camera: false,
+        confirm_later: false,
         reloc_look: "turn".into(),
     }
 }
@@ -323,6 +330,9 @@ impl Config {
             }
             if !self.slam.spin_camera {
                 m.shift_remove("spin_camera");
+            }
+            if !self.slam.confirm_later {
+                m.shift_remove("confirm_later");
             }
             if self.slam.reloc_look == "turn" {
                 m.shift_remove("reloc_look");
@@ -470,6 +480,7 @@ const SLAM_FIELDS: &[(&str, Kind)] = &[
     ("still_only", Bool),
     ("spin_deg", Float),
     ("spin_camera", Bool),
+    ("confirm_later", Bool),
     ("reloc_look", Str),
 ];
 
@@ -780,6 +791,7 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
         t.entry("still_only").or_insert(toml::Value::Boolean(false));
         t.entry("spin_deg").or_insert(toml::Value::Float(180.0));
         t.entry("spin_camera").or_insert(toml::Value::Boolean(false));
+        t.entry("confirm_later").or_insert(toml::Value::Boolean(false));
         t.entry("reloc_look")
             .or_insert(toml::Value::String("turn".into()));
     }
@@ -870,6 +882,7 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
             still_only: b(t, "still_only"),
             spin_deg: f(t, "spin_deg"),
             spin_camera: b(t, "spin_camera"),
+            confirm_later: b(t, "confirm_later"),
             reloc_look: s(t, "reloc_look"),
         },
         None => slam_off(),

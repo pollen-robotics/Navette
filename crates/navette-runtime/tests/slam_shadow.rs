@@ -695,6 +695,85 @@ fn test_an_accepted_vote_is_refined_by_the_floor_scan_after_a_metre() {
     assert!(r["driven_submaps"].as_u64().unwrap() > r["look_submaps"].as_u64().unwrap());
 }
 
+/// Run 2 of the scenario (odometry moved by T), placed at its first spin by a vote `off` from the truth, its
+/// scan refinement forced not to agree, then driven to the end and saved: (confirmed, T, T's truth, logs,
+/// written paths, home map's submaps before).
+fn later_run(
+    tag: &str,
+    confirm_later: bool,
+    off: Pose3,
+) -> (bool, Pose3, Pose3, Vec<String>, Vec<PathBuf>, usize) {
+    let tmp = tmp_dir(tag);
+    let mut cfg = slam_cfg(&tmp);
+    cfg.slam.confirm_later = confirm_later;
+    let s = seq();
+    let mut a = shadow(&cfg, "run1", quiet());
+    feed(&a, 0, None);
+    a.save().unwrap();
+    let n1 = n_submaps(&home_path(&tmp));
+    let t = [1.5, -0.4, 30f64.to_radians()]; // map <- odom2
+    let odom2 = inverse(t);
+    let (logs, log) = logger();
+    let mut b = shadow(&cfg, "run2", log);
+    let spins = &s.meta["spins"][0];
+    let (s0, s1) = (
+        spins[0].as_u64().unwrap() as usize,
+        spins[1].as_u64().unwrap() as usize,
+    );
+    let anchor = compose(odom2, s.odom[s0]);
+    let truth = compose(t, anchor);
+    let vote = [truth[0] + off[0], truth[1] + off[1], truth[2] + off[2]];
+    // the first refinement does not agree (as the duck's retry of 2026-12-30: 2.62 m); the later stretches use
+    // the real refine_agree
+    b.with_core(|c| c.hooks.refine_agree = Some(Arc::new(|_, _, _| (false, "disagree".to_string()))));
+    b.begin_look(anchor).unwrap();
+    feed_off(&b, s0, Some(s1), odom2, true);
+    set_votes(&b, result(true, "ok", Some(vote), 6, 6));
+    assert!(b.end_look().unwrap().unwrap().accepted);
+    feed_off(&b, s1, None, odom2, true);
+    let (confirmed, tb) = b.with_core(|c| (c.chunk().confirmed, c.chunk().t.unwrap()));
+    let written = b.save().unwrap();
+    let logs = logs.lock().unwrap().clone();
+    (confirmed, tb, t, logs, written, n1)
+}
+
+#[test]
+fn test_confirm_later_confirms_a_vote_on_two_later_stretches_and_merges() {
+    let off = [0.32, -0.24, 8f64.to_radians()]; // 0.4 m, 8 deg
+    let (confirmed, tb, t, logs, written, n1) = later_run("later-on", true, off);
+    assert!(confirmed, "{logs:?}");
+    assert!(
+        (tb[0] - t[0]).hypot(tb[1] - t[1]) < 0.05 && wrap(tb[2] - t[2]).abs() < 1f64.to_radians(),
+        "{tb:?}"
+    );
+    assert!(
+        logs.iter().any(|l| l.contains("confirmed by later stretches")),
+        "{logs:?}"
+    );
+    assert!(written
+        .iter()
+        .all(|p| !p.display().to_string().contains(".unmerged-")));
+    let home = written
+        .iter()
+        .find(|p| p.ends_with("flat.npz"))
+        .expect("the home map written");
+    assert!(n_submaps(home) > n1);
+
+    // off (the default): unconfirmed, saved apart, as before
+    let (confirmed, _, _, logs, written, _) = later_run("later-off", false, off);
+    assert!(!confirmed && !logs.iter().any(|l| l.contains("later stretch")));
+    assert!(written.len() == 1 && written[0].display().to_string().contains(".unmerged-"));
+}
+
+#[test]
+fn test_confirm_later_does_not_confirm_a_false_vote() {
+    let off = [1.6, -1.2, 8f64.to_radians()]; // 2 m off
+    let (confirmed, _, _, logs, written, _) = later_run("later-false", true, off);
+    assert!(!confirmed, "{logs:?}");
+    assert!(logs.iter().any(|l| l.contains("later stretch")), "{logs:?}");
+    assert!(written.len() == 1 && written[0].display().to_string().contains(".unmerged-"));
+}
+
 #[test]
 fn test_only_confirmed_chunks_are_merged() {
     let tmp = tmp_dir("confirmed");

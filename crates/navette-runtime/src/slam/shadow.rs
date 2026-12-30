@@ -273,6 +273,45 @@ pub fn refine_agree(vote: Pose3, look_fit: Option<Pose3>, driven_fit: Option<Pos
     (true, "ok".into())
 }
 
+/// The floor-scan fit of these submaps in the reference layers (rp, ro) around `guess`, the map pose of
+/// `anchor` (an odometry pose): the anchor's map pose, or None when there is nothing to fit. One point per
+/// CELL_M cell; the window REFINE_XY_M / REFINE_TH_DEG.
+fn scan_fit(
+    rp: &[Point2],
+    ro: &[Point2],
+    sms: &[Submap],
+    anchor: Pose3,
+    guess: Pose3,
+) -> Result<Option<Pose3>, String> {
+    if sms.is_empty() {
+        return Ok(None);
+    }
+    let params = RelocParams {
+        local_xy_m: REFINE_XY_M,
+        local_th_deg: REFINE_TH_DEG,
+        max_cond_m: 0.15,
+        ..RelocParams::default()
+    };
+    // the submaps' points in the anchor's frame
+    let mut pts: Vec<Point2> = Vec::new();
+    for s in sms {
+        let r = compose(inverse(anchor), s.anchor_odom);
+        for p in s.points.iter().flatten() {
+            let q = compose(r, [p[0], p[1], 0.0]);
+            pts.push([q[0], q[1]]);
+        }
+    }
+    // one point per cell, kept where it is (np.unique(..., return_index=True): the first point of each cell,
+    // in the cells' sorted order)
+    let mut first: BTreeMap<[i64; 2], usize> = BTreeMap::new();
+    for (i, p) in pts.iter().enumerate() {
+        let cell = [(p[0] / CELL_M).floor() as i64, (p[1] / CELL_M).floor() as i64];
+        first.entry(cell).or_insert(i);
+    }
+    let pts: Vec<Point2> = first.values().map(|&i| pts[i]).collect();
+    Ok(local(rp, ro, &pts, guess, Some(&params), true)?.pose)
+}
+
 fn expanduser(p: &str) -> PathBuf {
     if p == "~" || p.starts_with("~/") {
         if let Some(home) = std::env::var_os("HOME") {
@@ -301,6 +340,19 @@ pub struct Refine {
     pub look_n: usize,
     pub retry: bool,
     pub anchor_frame: Option<i64>,
+}
+
+/// [slam] confirm_later: a chunk placed by an image vote whose scan refinement was not used, fitted in the
+/// saved map again on later stretches of REFINE_M driven, each disjoint from the earlier ones (fits sharing
+/// points agree even when wrong, 85ae1c3).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Later {
+    /// the vote's placement (map <- the chunk's corrected frame): each stretch's guess and its jump limit
+    pub vote_t: Pose3,
+    /// the next stretch's submaps begin at this front-end frame or after
+    pub from: i64,
+    /// the previous stretch's placement, when its fit was used
+    pub prev: Option<Pose3>,
 }
 
 /// A relocalisation look (Python's look dicts): the views and their anchor (x, y, camera heading in odom).
@@ -342,6 +394,8 @@ pub struct Chunk {
     pub last_retry: f64,
     /// an accepted look waiting for its scan refinement
     pub refine: Option<Refine>,
+    /// [slam] confirm_later: a refinement not used, fitted again on later stretches
+    pub later: Option<Later>,
     /// placements that agree (T = their mean)
     pub fixes: Vec<Pose3>,
     /// loop closures accepted so far (the version of its published correction)
@@ -380,6 +434,7 @@ impl Chunk {
             kf_frames: Vec::new(),
             last_retry: 0.0,
             refine: None,
+            later: None,
             fixes: Vec::new(),
             loops: 0,
             n_logged: 0,
@@ -756,6 +811,9 @@ impl ShadowCore {
         }
         if self.chunk().refine.is_some() && self.look.is_none() {
             self.try_refine()?;
+        }
+        if self.chunk().later.is_some() && self.look.is_none() {
+            self.try_later()?;
         }
         let cam = odom[2] + a.cam_heading;
         let att = a
@@ -1244,6 +1302,7 @@ impl ShadowCore {
             c.t = Some(t);
             c.fixes = vec![t];
             c.confirmed = false;
+            c.later = None;
             c.refine = Some(Refine {
                 vote: pose,
                 anchor: look.anchor,
@@ -1419,37 +1478,8 @@ impl ShadowCore {
         let (vote, anchor) = (f.vote, f.anchor);
         let (subs, poses) = self.scan_reference()?;
         let (rp, ro) = map_layers(&subs, poses.iter().copied());
-        let params = RelocParams {
-            local_xy_m: REFINE_XY_M,
-            local_th_deg: REFINE_TH_DEG,
-            max_cond_m: 0.15,
-            ..RelocParams::default()
-        };
-        let fit = |sms: &[Submap]| -> Result<Option<Pose3>, String> {
-            if sms.is_empty() {
-                return Ok(None);
-            }
-            // the submaps' points in the look's anchor frame
-            let mut pts: Vec<Point2> = Vec::new();
-            for s in sms {
-                let r = compose(inverse(anchor), s.anchor_odom);
-                for p in s.points.iter().flatten() {
-                    let q = compose(r, [p[0], p[1], 0.0]);
-                    pts.push([q[0], q[1]]);
-                }
-            }
-            // one point per cell, kept where it is (np.unique(..., return_index=True): the first point of
-            // each cell, in the cells' sorted order)
-            let mut first: BTreeMap<[i64; 2], usize> = BTreeMap::new();
-            for (i, p) in pts.iter().enumerate() {
-                let cell = [(p[0] / CELL_M).floor() as i64, (p[1] / CELL_M).floor() as i64];
-                first.entry(cell).or_insert(i);
-            }
-            let pts: Vec<Point2> = first.values().map(|&i| pts[i]).collect();
-            Ok(local(&rp, &ro, &pts, vote, Some(&params), true)?.pose)
-        };
-        let a = fit(look_subs)?;
-        let b = fit(driven_subs)?;
+        let a = scan_fit(&rp, &ro, look_subs, anchor, vote)?;
+        let b = scan_fit(&rp, &ro, driven_subs, anchor, vote)?;
         let (ok, why) = match &self.hooks.refine_agree {
             Some(h) => h(vote, a, b),
             None => refine_agree(vote, a, b),
@@ -1470,6 +1500,22 @@ impl ShadowCore {
                 f2(py_hypot(b[0] - vote[0], b[1] - vote[1])),
                 f0(wrap(b[2] - vote[2]).to_degrees().abs())
             )
+        } else if self.cfg.confirm_later {
+            // fitted again on the stretches driven after these fits' submaps (disjoint from them)
+            let from = look_subs
+                .iter()
+                .chain(driven_subs)
+                .filter_map(|s| s.last)
+                .max()
+                .map_or(f.end as i64, |l| l + 1);
+            let c = self.chunk_mut();
+            let vote_t = c.t.ok_or("a refinement of an unplaced chunk")?;
+            c.later = Some(Later {
+                vote_t,
+                from,
+                prev: None,
+            });
+            format!("relocalised (images; scan refinement not used: {why}; fitting later stretches)")
         } else {
             format!("relocalised (images; scan refinement not used: {why})")
         };
@@ -1497,6 +1543,103 @@ impl ShadowCore {
             let p = d.join("refine.json");
             std::fs::write(&p, j.dumps_indent(1)).map_err(|e| format!("{}: {e}", ps(&p)))?;
         }
+        Ok(())
+    }
+
+    /// [slam] confirm_later: fit the next stretch of REFINE_M driven (closed submaps from `later.from` on) in the
+    /// floor-scan reference around the vote's placement; two stretches in a row that agree (refine_agree's
+    /// tolerances, each within REFINE_MAX_JUMP_M of the vote) confirm the chunk, T = their mean.
+    fn try_later(&mut self) -> Result<(), String> {
+        let c = self.chunk();
+        let l = c.later.clone().expect("later fits waiting");
+        let mut stretch: Vec<Submap> = Vec::new();
+        let mut end = None;
+        let mut start = None;
+        for s in c.fe.submaps.iter().filter(|s| s.first >= l.from) {
+            let Some(last) = s.last else { break }; // the open submap: wait for it
+            let first = *start.get_or_insert(s.first);
+            if s.points.as_ref().is_some_and(|p| !p.is_empty()) {
+                stretch.push(s.clone());
+            }
+            if c.cum[last as usize] - c.cum[first as usize] >= REFINE_M {
+                end = Some(last);
+                break;
+            }
+        }
+        let Some(end) = end else { return Ok(()) }; // not driven far enough yet
+        self.chunk_mut().later.as_mut().expect("later fits").from = end + 1;
+        if stretch.is_empty() {
+            return Ok(());
+        }
+        let t0 = Instant::now();
+        // the stretch's first anchor, moved by the loop correction there (as placement() does), in the map by
+        // the vote's placement: the fit's guess
+        let (a0, frame) = (stretch[0].anchor_odom, stretch[0].first);
+        let corr = self.chunk().fe.corrections();
+        let a = match corr.len() {
+            0 => a0,
+            n => compose(corr[(frame.max(0) as usize).min(n - 1)], a0),
+        };
+        let guess = compose(l.vote_t, a);
+        let (subs, poses) = self.scan_reference()?;
+        let (rp, ro) = map_layers(&subs, poses.iter().copied());
+        let fit = scan_fit(&rp, &ro, &stretch, a0, guess)?;
+        let reject = |me: &mut Self, why: String| {
+            me.chunk_mut().later.as_mut().expect("later fits").prev = None;
+            me.log(&format!("slam: later stretch not used: {why}"));
+        };
+        let Some(p) = fit else {
+            reject(self, "no fit".into());
+            return Ok(());
+        };
+        let jump = py_hypot(p[0] - guess[0], p[1] - guess[1]);
+        if jump > REFINE_MAX_JUMP_M {
+            reject(self, format!("fit {} m from the vote", f2(jump)));
+            return Ok(());
+        }
+        let tk = Self::placement(self.chunk(), p, a0, Some(frame));
+        let Some(prev) = l.prev else {
+            self.chunk_mut().later.as_mut().expect("later fits").prev = Some(tk);
+            self.log(&format!(
+                "slam: later stretch fitted ({} m, {} deg from the vote): waiting for the next one to agree",
+                f2(jump),
+                f0(wrap(p[2] - guess[2]).to_degrees().abs())
+            ));
+            return Ok(());
+        };
+        // the previous stretch's placement at this stretch's anchor, against this fit
+        let (ok, why) = refine_agree(guess, Some(compose(prev, a)), Some(p));
+        if !ok {
+            // this one is the next pair's first
+            self.chunk_mut().later.as_mut().expect("later fits").prev = Some(tk);
+            self.log(&format!("slam: later stretches not used: {why}"));
+            return Ok(());
+        }
+        let (s, co) = (
+            0.5 * (prev[2].sin() + tk[2].sin()),
+            0.5 * (prev[2].cos() + tk[2].cos()),
+        );
+        let t = [0.5 * (prev[0] + tk[0]), 0.5 * (prev[1] + tk[1]), s.atan2(co)];
+        let here = compose(t, a);
+        let c = self.chunk_mut();
+        c.t = Some(t);
+        c.fixes = vec![t];
+        c.confirmed = true;
+        c.later = None;
+        let status = format!(
+            "relocalised, confirmed by later stretches: x {} y {} heading {} deg ({} m, {} deg from the images)",
+            f2(here[0]),
+            f2(here[1]),
+            f0(here[2].to_degrees()),
+            f2(py_hypot(here[0] - guess[0], here[1] - guess[1])),
+            f0(wrap(here[2] - guess[2]).to_degrees().abs())
+        );
+        self.set_status(status.clone());
+        self.log(&format!(
+            "slam: {status}, {} s",
+            pyf(t0.elapsed().as_secs_f64(), 1, false)
+        ));
+        self.update_view();
         Ok(())
     }
 

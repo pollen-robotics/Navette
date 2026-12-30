@@ -338,6 +338,16 @@ with spin_deg 180, no local map closes and nothing is matched. `spin_camera` (de
 `spin_deg`: the replay above assumed it, but the base heading alone never turns during a head sweep, so on the duck
 (2026-12-30) no spin closed and nothing was matched; the Microduck sets it.
 
+`confirm_later` (Rust runtime only, optional; absent = false, as before) keeps trying to confirm a chunk whose
+scan refinement was not used: on the duck (2026-12-30, run 2) the only accepted look was a retry while driving
+whose two half-fits disagreed by 2.62 m, so the chunk stayed placed by its image vote alone and was saved
+unmerged. With it, the chunk is fitted in the saved map again (the refinement's fit, around the vote's placement)
+on each later stretch of REFINE_M (1 m) driven, every stretch on submaps disjoint from the earlier ones (fits
+that share points agree even when wrong, 85ae1c3); a fit more than 1 m from the vote is not used; two stretches
+in a row that agree within 0.2 m / 5 deg confirm the chunk (T = their mean), so it merges. Each stretch not used
+is logged with why. Synthetic tests only so far (tests/slam_shadow.rs: a vote 0.4 m / 8 deg off is confirmed within
+5 cm; one 2 m off is not).
+
 `reloc_look` (Rust runtime only, optional; absent = "turn", the RelocLook above) says how a START with an unsure
 pose looks around. "sweep" (needs `[survey]` on with `yaw_deg` > 0) makes the START survey's head sweep the look:
 the loop begins it at the survey's first still frame and ends it with the survey, and RelocLook holds while it
