@@ -334,7 +334,9 @@ standing still, by `[survey]`'s still test (no command sent, odometry under stil
 `[survey]` on), the survey's still frames included; `spin_deg` (default 180) is the turn in place that closes a local map the front end matches
 (`SlamParams::spin_deg`). The Microduck uses both (100 deg: its head sweeps +-60 deg). Offline, its run of
 2026-12-26 (goto6, survey frames only, spin_deg 100): 6 of 60 matches accepted, end correction 0.5 m / -15 deg;
-with spin_deg 180, no local map closes and nothing is matched.
+with spin_deg 180, no local map closes and nothing is matched. `spin_camera` (default false) counts the head's yaw toward
+`spin_deg`: the replay above assumed it, but the base heading alone never turns during a head sweep, so on the duck
+(2026-12-30) no spin closed and nothing was matched; the Microduck sets it.
 
 `reloc_look` (Rust runtime only, optional; absent = "turn", the RelocLook above) says how a START with an unsure
 pose looks around. "sweep" (needs `[survey]` on with `yaw_deg` > 0) makes the START survey's head sweep the look:

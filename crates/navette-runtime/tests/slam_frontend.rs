@@ -258,6 +258,37 @@ fn spin_detection() {
     }
 }
 
+/// A head sweep with the base still (Microduck's survey: +-60 deg) closes a spin when it leaves the spot only
+/// with `spin_camera`; without it the base heading alone counts and nothing closes, as before.
+#[test]
+fn a_head_sweep_is_a_spin_with_spin_camera() {
+    let run = |spin_camera: bool| {
+        let p = SlamParams {
+            spin_deg: 100.0,
+            spin_camera,
+            ..Default::default()
+        };
+        let mut fe = SlamFrontEnd::new(Some(p), true).unwrap();
+        let s = still_scan();
+        let mut k = 0;
+        let mut add = |fe: &mut SlamFrontEnd, pose: Pose3, cam: f64| {
+            fe.add(k as f64 * DT, pose, &s, CAM_H, cam, false).unwrap();
+            k += 1;
+        };
+        for j in 0..25 {
+            let cam = (-60.0 + 120.0 * j as f64 / 24.0f64).to_radians();
+            add(&mut fe, [0.0, 0.0, 0.0], cam);
+        }
+        for pose in drive(0.0, 0.0, 0.0, 0.5, 10) {
+            add(&mut fe, pose, 0.0);
+        }
+        fe.finish().unwrap();
+        fe.submaps.iter().filter(|s| s.kind == "spin").count()
+    };
+    assert_eq!(run(false), 0, "the base never turned");
+    assert_eq!(run(true), 1, "the head swept 120 deg");
+}
+
 #[test]
 fn partial_turn_closes_when_leaving_and_roundabout_is_no_spin() {
     let p = SlamParams {

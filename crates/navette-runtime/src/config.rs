@@ -162,6 +162,10 @@ pub struct Slam {
     /// (the front end's `SlamParams::spin_deg`): lower for a robot that looks around with its head rather
     /// than its body (Microduck: +-60 deg sweeps, 100). Optional, Rust runtime only: absent = 180, as before.
     pub spin_deg: f64,
+    /// Count the head's yaw toward `spin_deg` (the front end's `SlamParams::spin_camera`), for a robot that
+    /// looks around with its head while its base stays put (Microduck: its survey sweeps never closed a spin,
+    /// 2026-12-30). Optional, Rust runtime only: absent = false, the base's turn only, as before.
+    pub spin_camera: bool,
     /// How a START that must relocalise looks: "turn" turns the body in place `look_deg` (as before it
     /// existed); "sweep" relocalises from the START survey's head sweep first and turns `look_deg` only if
     /// that is not accepted, the turn's views added to the sweep's (needs `[survey]` on with `yaw_deg` > 0).
@@ -185,6 +189,7 @@ pub fn slam_off() -> Slam {
         xfeat_width: 320,
         still_only: false,
         spin_deg: 180.0,
+        spin_camera: false,
         reloc_look: "turn".into(),
     }
 }
@@ -315,6 +320,9 @@ impl Config {
             }
             if self.slam.spin_deg == 180.0 {
                 m.shift_remove("spin_deg");
+            }
+            if !self.slam.spin_camera {
+                m.shift_remove("spin_camera");
             }
             if self.slam.reloc_look == "turn" {
                 m.shift_remove("reloc_look");
@@ -461,6 +469,7 @@ const SLAM_FIELDS: &[(&str, Kind)] = &[
     ("xfeat_width", Int),
     ("still_only", Bool),
     ("spin_deg", Float),
+    ("spin_camera", Bool),
     ("reloc_look", Str),
 ];
 
@@ -770,6 +779,7 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
     if let Some(toml::Value::Table(t)) = raw.get_mut("slam") {
         t.entry("still_only").or_insert(toml::Value::Boolean(false));
         t.entry("spin_deg").or_insert(toml::Value::Float(180.0));
+        t.entry("spin_camera").or_insert(toml::Value::Boolean(false));
         t.entry("reloc_look")
             .or_insert(toml::Value::String("turn".into()));
     }
@@ -859,6 +869,7 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
             xfeat_width: i(t, "xfeat_width"),
             still_only: b(t, "still_only"),
             spin_deg: f(t, "spin_deg"),
+            spin_camera: b(t, "spin_camera"),
             reloc_look: s(t, "reloc_look"),
         },
         None => slam_off(),

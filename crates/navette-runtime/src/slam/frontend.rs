@@ -36,6 +36,11 @@ use crate::numpy::{cos_sin, py_hypot};
 pub struct SlamParams {
     // --- submaps
     pub spin_deg: f64,
+    /// Count the camera's heading in the base (the head's yaw) toward `spin_deg`, not the base's turn only:
+    /// for a robot that looks around with its head while the base stays put (Microduck: +-60 deg sweeps at
+    /// every survey stop, which the base heading never counted, so no spin closed on 2026-12-30). Rust only;
+    /// false = the base heading, as before.
+    pub spin_camera: bool,
     pub spin_max_trans_m: f64,
     pub travel_m: f64,
     pub travel_max_s: f64,
@@ -91,6 +96,7 @@ impl Default for SlamParams {
     fn default() -> Self {
         Self {
             spin_deg: 180.0,
+            spin_camera: false,
             spin_max_trans_m: 0.2,
             travel_m: 1.0,
             travel_max_s: 60.0,
@@ -475,6 +481,8 @@ pub struct SlamFrontEnd {
     cum_dist: Vec<f64>,
     cum_turn: Vec<f64>,
     heading: Vec<f64>,
+    /// The heading a spin is measured on: `heading`, plus the camera's when `spin_camera`.
+    turn: Vec<f64>,
     open_frames: Vec<OpenFrame>,
     episode: usize,
     poses_cache: OnceLock<Vec<Pose3>>,
@@ -498,6 +506,7 @@ impl SlamFrontEnd {
             cum_dist: Vec::new(),
             cum_turn: Vec::new(),
             heading: Vec::new(),
+            turn: Vec::new(),
             open_frames: Vec::new(),
             episode: 0,
             poses_cache: OnceLock::new(),
@@ -533,6 +542,8 @@ impl SlamFrontEnd {
         self.t.push(t);
         self.odom.push(odom);
         self.cam_heading.push(cam_heading);
+        let camera = if self.p.spin_camera { cam_heading } else { 0.0 };
+        self.turn.push(self.heading[i] + camera);
         self.poses_cache = OnceLock::new();
         if self.submaps.last().is_none_or(|s| s.last.is_some()) {
             self.open(i)?;
@@ -547,7 +558,7 @@ impl SlamFrontEnd {
     pub fn finish(&mut self) -> Result<(), String> {
         if self.submaps.last().is_some_and(|s| s.last.is_none()) {
             let (n, e) = (self.t.len() - 1, self.episode);
-            if e <= n && heading_span(&self.heading[e..]) >= self.p.spin_deg.to_radians() {
+            if e <= n && heading_span(&self.turn[e..]) >= self.p.spin_deg.to_radians() {
                 self.close_spin(e, n)?;
             } else {
                 self.close_at("travel", n)?;
@@ -684,14 +695,14 @@ impl SlamFrontEnd {
         ) > self.p.spin_max_trans_m
         {
             // left the spot: the episode [e, n - 1] is over
-            if e < n && heading_span(&self.heading[e..n]) >= spin_rad {
+            if e < n && heading_span(&self.turn[e..n]) >= spin_rad {
                 self.close_spin(e, n - 1)?;
                 self.episode = n;
                 return Ok(());
             }
             e = n;
             self.episode = n;
-        } else if heading_span(&self.heading[e..n + 1]) >= 2.0 * PI {
+        } else if heading_span(&self.turn[e..n + 1]) >= 2.0 * PI {
             self.close_spin(e, n)?;
             self.episode = n + 1;
             return Ok(());
@@ -699,7 +710,7 @@ impl SlamFrontEnd {
         let first = self.submaps[self.submaps.len() - 1].first as usize;
         let long = self.t[n] - self.t[first] >= self.p.travel_max_s;
         if self.cum_dist[n] - self.cum_dist[first] >= self.p.travel_m || long {
-            if long && heading_span(&self.heading[e..n + 1]) >= spin_rad {
+            if long && heading_span(&self.turn[e..n + 1]) >= spin_rad {
                 self.close_spin(e, n)?;
                 self.episode = n + 1;
             } else if e > first {

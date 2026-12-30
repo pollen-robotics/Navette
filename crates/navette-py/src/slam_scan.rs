@@ -182,7 +182,7 @@ macro_rules! set_fields {
 fn slam_params(d: Option<&Bound<'_, PyDict>>) -> PyResult<SlamParams> {
     let mut p = SlamParams::default();
     set_fields!(p, d, "SlamParams";
-        spin_deg, spin_max_trans_m, travel_m, travel_max_s, grid_res, grid_size_m, grid_max_range_m,
+        spin_deg, spin_camera, spin_max_trans_m, travel_m, travel_max_s, grid_res, grid_size_m, grid_max_range_m,
         grid_sigma, points_logodds, odom_xy_per_m, odom_xy_min, odom_th_per_rad, odom_th_per_m,
         odom_bias_deg_min, odom_th_min_deg, match_res, match_sigma, ref_radius_m, loop_min_path_m, loop_min_s,
         ref_max_path_m, window_nsigma, window_xy_min, window_xy_max, window_th_min_deg, window_th_max_deg,

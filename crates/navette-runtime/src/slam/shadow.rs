@@ -350,10 +350,11 @@ pub struct Chunk {
     pub n_logged: usize,
 }
 
-/// The front end's parameters for the shadow's chunks: the defaults, with `[slam] spin_deg`.
+/// The front end's parameters for the shadow's chunks: the defaults, with `[slam] spin_deg` and `spin_camera`.
 pub fn front_end_params(cfg: &SlamCfg) -> SlamParams {
     SlamParams {
         spin_deg: cfg.spin_deg,
+        spin_camera: cfg.spin_camera,
         ..SlamParams::default()
     }
 }
