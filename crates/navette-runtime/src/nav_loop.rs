@@ -813,6 +813,7 @@ pub fn navigator_params(cfg: &Config) -> NavigatorParts {
             give_up_bans: GIVE_UP_BANS,
             goal_margin_m: cfg.perception.goal_margin_m,
             target_timeout_s: e.target_timeout_s,
+            reachable_only: e.reachable_only,
             ..Default::default()
         },
         explore: ExploreParams {

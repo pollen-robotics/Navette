@@ -119,6 +119,32 @@ fn test_explore_target_timeout_s_is_optional_and_reaches_the_planner() {
 }
 
 #[test]
+fn test_explore_reachable_only_is_optional_and_reaches_the_planner() {
+    // absent (the reference robot): off, as before, and left out of meta.json's dict as Python's
+    let cfg = config::load(robot_toml()).unwrap();
+    assert!(!cfg.explore.reachable_only);
+    assert!(cfg.as_dict()["explore"].get("reachable_only").is_none());
+    let on = |c: &config::Config| {
+        navette_runtime::nav_loop::navigator_params(c)
+            .frontier
+            .reachable_only
+    };
+    assert!(!on(&cfg));
+    // given: in the planner's parameters and in the dict
+    let text = std::fs::read_to_string(robot_toml()).unwrap();
+    let text = text.replacen("[explore]\n", "[explore]\nreachable_only = true\n", 1);
+    let cfg = config::parse(&text, robot_toml()).unwrap();
+    assert!(on(&cfg));
+    assert_eq!(cfg.as_dict()["explore"]["reachable_only"], true);
+    // checked: a bool
+    let t = text.replace("reachable_only = true", "reachable_only = 1");
+    assert!(config::parse(&t, robot_toml())
+        .unwrap_err()
+        .0
+        .contains("reachable_only"));
+}
+
+#[test]
 fn test_slam_still_only_and_spin_deg_are_optional_and_checked() {
     // absent (the reference robot): every frame and 180 deg, as before, and left out of meta.json's dict
     let cfg = config::load(robot_toml()).unwrap();

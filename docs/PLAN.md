@@ -278,6 +278,9 @@ robots that run it without Python. Each is off unless a robot's config asks for 
 - **`[explore] target_timeout_s`** (optional, default 30, `FrontierParams::target_timeout_s`): a target not
   reached in that time is banned; longer for a slow robot (microduck, 2026-12-30: ~0.10 m/s, 10-14 s of each
   30 s turning, targets 3-4 m away banned in turn, back and forth across the room).
+- **`[explore] reachable_only`** (optional, default false, `FrontierParams::reachable_only`): only frontiers
+  reached through known-free space count, not across the blind disk's unknown cells (microduck, 2026-12-31: the
+  carpet inside a dog bed's rim, bordered by unknown, held the explorer a minute at the rim).
 - **`[perception] pitch_check`, `pitch_check_deg`** (optional, default true / 6, `pitch_check.rs`): the step
   check on or off and its threshold above the driving baseline; a swaying gait needs it higher (microduck,
   2026-12-30: 6 deg fired 6-7 times in 3 minutes on flat tiles, each strip costly and a look).

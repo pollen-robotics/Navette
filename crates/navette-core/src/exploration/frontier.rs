@@ -11,11 +11,12 @@
 //!    view) minus the sectors where the current scan has an obstacle filling the image bottom. Cost per metre
 //!    1 + soft_k near obstacles (fading over soft_m): paths keep off walls.
 //! 3. TARGET     the cheapest reachable frontier cell: path cost + turn_k x the turn toward it (nearest
-//!    first, preferring what is ahead). The robot commits to its target while it is still a frontier
-//!    (keep_ratio 0; else a new one must cost < keep_ratio of it): each new view shifts the frontier a little,
-//!    and re-choosing the nearest every second made the robot swing back and forth. A target still a frontier
-//!    after target_timeout_s, or one the robot gets blocked on, is banned for ban_s (ban_r around it); if only
-//!    banned frontiers are left, the oldest ban is lifted.
+//!    first, preferring what is ahead). With `reachable_only`, only the frontier cells reached through
+//!    known-free space count (not through the blind disk's unknown cells). The robot commits to its target
+//!    while it is still a frontier (keep_ratio 0; else a new one must cost < keep_ratio of it): each new view
+//!    shifts the frontier a little, and re-choosing the nearest every second made the robot swing back and
+//!    forth. A target still a frontier after target_timeout_s, or one the robot gets blocked on, is banned for
+//!    ban_s (ban_r around it); if only banned frontiers are left, the oldest ban is lifted.
 //! 4. FOLLOW     the goal heading for the arc controller is the path point `lookahead` ahead.
 //! 5. LOOK AGAIN (only with `look_again_m` > 0) no reachable frontier: the target is a viewpoint near an
 //!    unreachable one instead of "done", where the behaviour turns a full circle; each viewpoint once
@@ -97,6 +98,14 @@ pub struct FrontierParams {
     /// seen. Microduck, 2026-12-17: the goal search over a whole 24 m grid (480 x 480 cells) took 0.6-1 s a plan
     /// on the RK3566, longer than the controller's 0.6 s watchdog, which stopped the robot.
     pub goal_margin_m: f64,
+    /// A frontier cell counts only if the robot reaches it through known-free cells at least `clear` from any
+    /// obstacle (and its own driven path), not through the blind disk's unknown cells, which a plan otherwise
+    /// takes as free (false: the prototype's rule). The blind disk still bridges while the robot is not yet
+    /// connected that way to any known-free cell beyond it (a START: the seen floor begins past the blind disk).
+    /// The others count as unreachable (look again may still choose a viewpoint near them). Microduck,
+    /// 2026-12-31: a dog bed's rim was not floor, the carpet inside it was; its inside, bordered by unknown,
+    /// held the explorer for a minute, driving up to the rim within 0-6 cm of it.
+    pub reachable_only: bool,
 }
 
 impl Default for FrontierParams {
@@ -120,6 +129,7 @@ impl Default for FrontierParams {
             near_timeout_s: 0.0,
             give_up_bans: 0,
             goal_margin_m: 0.0,
+            reachable_only: false,
         }
     }
 }
@@ -239,6 +249,25 @@ fn group_sizes(mask: &[bool], h: usize, w: usize) -> Vec<usize> {
         }
     }
     size
+}
+
+/// The cells of `mask` (h, w) 8-connected to `start` through `mask` (none if `start` is not in it).
+fn reached(mask: &[bool], h: usize, w: usize, start: usize) -> Vec<bool> {
+    let mut seen = vec![false; mask.len()];
+    if !mask[start] {
+        return seen;
+    }
+    seen[start] = true;
+    let mut todo = vec![start];
+    while let Some(c) = todo.pop() {
+        for &(di, dj, _) in &NEIGHBOURS {
+            if let Some(nb) = neighbour(c, h, w, di, dj).filter(|&nb| mask[nb] && !seen[nb]) {
+                seen[nb] = true;
+                todo.push(nb);
+            }
+        }
+    }
+    seen
 }
 
 /// Frontier cells of an (h, w) grid: free cells with an unknown (neither obstacle nor free) 4-neighbour,
@@ -692,7 +721,7 @@ impl FrontierPlanner {
             return;
         };
         let (h, w, res) = (win.h, win.w, grid.params().res);
-        let (trav, cost, in_disk) = self.traversable(&win, res, pose, near, near_half, false);
+        let (trav, cost, in_disk, known) = self.traversable(&win, res, pose, near, near_half, false);
         let min_cells = ((p.min_frontier_m / res).round_ties_even() as usize).max(1);
         let min_unknown = (p.min_unknown_m2 / (res * res)).round_ties_even() as usize;
         let fmask = frontier_cells(&win.obst, &win.free, h, w, min_cells, min_unknown);
@@ -710,16 +739,27 @@ impl FrontierPlanner {
             .enumerate()
             .filter_map(|(c, &f)| (f && !in_disk[c]).then_some(c))
             .collect();
-        // Only the costs of the frontier cells and the path to the chosen one are read below: the search
-        // stops once they are all known (see dijkstra_to), which saves the far side of a large known map.
         let start = win.robot[0] * w + win.robot[1];
-        let (d, pred) = dijkstra_to(&trav, &cost, h, w, res, start, &cells);
+        // reachable_only: the frontier cells the robot reaches through known-free space (None: all count)
+        let counts = p
+            .reachable_only
+            .then(|| reached(&known, h, w, start))
+            .filter(|r| (0..h * w).any(|c| r[c] && win.free[c] && !in_disk[c]));
+        let counts = |c: usize| counts.as_ref().is_none_or(|r| r[c]);
+        // Only the costs of the frontier cells that count and the path to the chosen one are read below: the
+        // search stops once they are all known (see dijkstra_to), which saves the far side of a large known map.
+        // With none, it is the whole search, which look again needs.
+        let targets: Vec<usize> = cells.iter().copied().filter(|&c| counts(c)).collect();
+        let (d, pred) = dijkstra_to(&trav, &cost, h, w, res, start, &targets);
         let centres: Vec<Point2> = cells.iter().map(|&c| win.centre(grid, c)).collect();
         // cost of each frontier cell: the path to it + the turn toward it, divided by its group's gain
         let base: Vec<f64> = cells
             .iter()
             .zip(&centres)
             .map(|(&c, q)| {
+                if !counts(c) {
+                    return f64::INFINITY; // reachable_only: not through known-free space, as unreachable
+                }
                 let bearing = (q[1] - pose.y).atan2(q[0] - pose.x) - pose.theta;
                 let cost = d[c] + p.turn_k * wrap_angle(bearing).abs();
                 if group_m.is_empty() {
@@ -816,7 +856,8 @@ impl FrontierPlanner {
     /// free (or, with `unknown`, not known as an obstacle either: goal mode) and at least `clear` from any
     /// obstacle cell, plus the blind disk around the robot minus the sectors where the current scan has an
     /// obstacle filling the image bottom, plus the cells within `clear` of the robot that are not obstacles.
-    /// Cost per metre: 1 + soft_k near obstacles (fading over soft_m).
+    /// Cost per metre: 1 + soft_k near obstacles (fading over soft_m). Last: the traversable cells without the
+    /// blind disk's (reachable_only).
     fn traversable(
         &self,
         win: &Window,
@@ -825,7 +866,7 @@ impl FrontierPlanner {
         near: &[f64],
         near_half: f64,
         unknown: bool,
-    ) -> (Vec<bool>, Vec<f64>, Vec<bool>) {
+    ) -> (Vec<bool>, Vec<f64>, Vec<bool>, Vec<bool>) {
         let p = self.params;
         let (h, w) = (win.h, win.w);
         let (r0i, r0j) = (win.robot[0] as f64, win.robot[1] as f64);
@@ -843,6 +884,7 @@ impl FrontierPlanner {
             .collect();
         let mut in_disk = vec![false; h * w]; // within `blind` of the robot
         let mut trav = vec![false; h * w];
+        let mut known = vec![false; h * w];
         for c in 0..h * w {
             let (mut blind, mut at_robot) = (false, false);
             if let Some((d, di, dj)) = d_robot(c) {
@@ -861,15 +903,16 @@ impl FrontierPlanner {
             }
             let open = win.free[c] || (unknown && !win.obst[c]);
             trav[c] = ((open || blind) && dist[c] >= p.clear) || (at_robot && !win.obst[c]);
+            known[c] = (open && dist[c] >= p.clear) || (at_robot && !win.obst[c]);
         }
         // the robot's own path (its centre's cells and one cell around): it came that way, so it can go back
         // whatever the scans said since (OccupancyGrid::driven); the collision monitor still sees the scan
         for c in 0..h * w {
             if win.driven[c] {
-                trav[c] = true;
+                (trav[c], known[c]) = (true, true);
                 for &(di, dj, _) in &NEIGHBOURS {
                     if let Some(nb) = neighbour(c, h, w, di, dj) {
-                        trav[nb] = true;
+                        (trav[nb], known[nb]) = (true, true);
                     }
                 }
             }
@@ -889,7 +932,7 @@ impl FrontierPlanner {
                     + if on { COSTLY_K } else { 0.0 }
             })
             .collect();
-        (trav, cost, in_disk)
+        (trav, cost, in_disk, known)
     }
 
     /// Goal mode's plan ([`Self::set_goal`]): on the grid (or the known part of it and goal_margin_m around: FrontierParams::goal_margin_m), unknown cells traversable, its prior walls a
@@ -941,7 +984,7 @@ impl FrontierPlanner {
         g: Point2,
     ) -> Option<Vec<Point2>> {
         let (h, w, res) = (win.h, win.w, grid.params().res);
-        let (mut trav, mut cost, _) = self.traversable(win, res, pose, near, near_half, true);
+        let (mut trav, mut cost, _, _) = self.traversable(win, res, pose, near, near_half, true);
         // The prior (a saved map's walls) where the scans have not seen the cell free: a cost, not an obstacle.
         // Robot 1, 2026-11-28: the saved map, merged from runs that drifted, had walls 0.3-0.5 m thick and
         // doorways smeared shut; as obstacles they left no path, and the plan without them went straight
@@ -1877,5 +1920,93 @@ mod tests {
         // not reached: banned; the door is the only frontier, so the ban is lifted at once
         assert!(!pl.done() && pl.banned().is_empty());
         assert!(distance(pl.target().unwrap(), first) < 0.5);
+    }
+
+    /// A 6 x 6 m grid about the origin, each cell's log-odds `l(x, y)` of its centre.
+    fn grid_from(l: impl Fn(f64, f64) -> f32) -> OccupancyGrid {
+        let mut g = OccupancyGrid::new(OccupancyGridParams {
+            size_m: 6.0,
+            ..Default::default()
+        })
+        .unwrap();
+        let n = g.n();
+        let l: Vec<f32> = (0..n * n)
+            .map(|c| l((c / n) as f64 * 0.05 - 2.975, (c % n) as f64 * 0.05 - 2.975))
+            .collect();
+        g.set_map([-3.0, -3.0], &l);
+        g
+    }
+
+    /// Microduck, 2026-12-31: a dog bed, its rim not floor, the carpet inside it floor. A room (|x|, |y| < 1.5)
+    /// with a door to unknown space at x = -1.5 (|y| < 0.4), and the bed at x in [0.5, 1.5], |y| < 0.5: rim
+    /// obstacles on three sides; the side facing the robot (x in [0.5, 0.6]) unknown (seen only at the image
+    /// bottom), a free strip inside it (x in [0.6, 0.9]), unknown beyond (the inside the camera never sees).
+    fn dog_bed() -> OccupancyGrid {
+        grid_from(|x, y| {
+            let in_bed = (0.5..1.5).contains(&x) && y.abs() < 0.5;
+            if in_bed {
+                if y.abs() >= 0.4 || x >= 1.4 {
+                    2.0 // the rim
+                } else if (0.6..0.9).contains(&x) {
+                    -2.0 // the carpet seen inside
+                } else {
+                    0.0 // the rim facing the robot, and the inside beyond the carpet
+                }
+            } else if x.abs() < 1.5 && y.abs() < 1.5 {
+                -2.0
+            } else if x.abs() < 1.6 && y.abs() < 1.6 && !(x < 0.0 && y.abs() < 0.4) {
+                2.0
+            } else {
+                0.0
+            }
+        })
+    }
+
+    #[test]
+    fn reachable_only_leaves_out_a_frontier_reached_only_across_the_blind_disk() {
+        let g = dog_bed();
+        let pose = Pose2::new(0.2, 0.0, 0.0); // 0.3 m from the bed, facing it
+        let target = |reachable_only: bool| {
+            let mut p = FrontierPlanner::new(FrontierParams {
+                reachable_only,
+                ..Default::default()
+            })
+            .unwrap();
+            p.plan(0.0, pose, &g, &[], 0.0);
+            p.target().unwrap()
+        };
+        // the prototype's rule: the blind disk takes the unknown rim as free, and the bed's inside is the target
+        let inside = target(false);
+        assert!(
+            (0.6..0.9).contains(&inside[0]) && inside[1].abs() < 0.4,
+            "{inside:?}"
+        );
+        // reachable_only: the bed's inside is not reached through known-free space; the door is chosen
+        let door = target(true);
+        assert!(door[0] < -1.3 && door[1].abs() < 0.4, "{door:?}");
+    }
+
+    #[test]
+    fn reachable_only_still_bridges_the_blind_disk_before_the_robot_reaches_known_floor() {
+        // a START: free floor seen from 0.45 m on (the blind disk around the robot unknown), a 1.5 m room with
+        // unknown space beyond its open sides. Nothing is reached through known-free space yet: the blind disk
+        // bridges, as without reachable_only, and the robot goes on exploring.
+        let g = grid_from(|x, y| {
+            let r = x.hypot(y);
+            if (0.45..1.5).contains(&r) {
+                -2.0
+            } else {
+                0.0
+            }
+        });
+        for reachable_only in [false, true] {
+            let mut p = FrontierPlanner::new(FrontierParams {
+                reachable_only,
+                ..Default::default()
+            })
+            .unwrap();
+            p.plan(0.0, Pose2::default(), &g, &[], 0.0);
+            assert!(!p.done() && p.target().is_some(), "{reachable_only}");
+        }
     }
 }

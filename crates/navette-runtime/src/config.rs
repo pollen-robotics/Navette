@@ -104,6 +104,11 @@ pub struct Explore {
     /// 3-4 m away timed out and it went back and forth between the ends of a room). Optional, Rust runtime
     /// only: absent = 30, as before.
     pub target_timeout_s: f64,
+    /// Only frontiers reached through known-free space count (`FrontierParams::reachable_only`): not the inside
+    /// of an object whose near side the map holds as unknown, which the blind disk bridged (Microduck,
+    /// 2026-12-31: a dog bed's carpet inside its rim held the explorer for a minute). Optional, Rust runtime
+    /// only: absent = false, as before.
+    pub reachable_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -333,7 +338,7 @@ impl Config {
     /// Python's `dataclasses.asdict(cfg)`, for meta.json. `survey` (Rust only) is left out when off and as
     /// an absent table leaves it, `perception.goal_margin_m` (Rust only) when 0, `perception.pitch_check` /
     /// `perception.pitch_check_deg` (Rust only) at true / 6, `explore.target_timeout_s`
-    /// (Rust only) at 30, and `slam.still_only` /
+    /// (Rust only) at 30, `explore.reachable_only` (Rust only) at false, and `slam.still_only` /
     /// `slam.spin_deg` (Rust only) at false / 180, so that a config without them gives Python's dict.
     pub fn as_dict(&self) -> serde_json::Value {
         let mut v = serde_json::to_value(self).expect("a config serialises");
@@ -355,9 +360,12 @@ impl Config {
                 m.shift_remove("pitch_check_deg");
             }
         }
-        if self.explore.target_timeout_s == 30.0 {
-            if let Some(serde_json::Value::Object(m)) = v.get_mut("explore") {
+        if let Some(serde_json::Value::Object(m)) = v.get_mut("explore") {
+            if self.explore.target_timeout_s == 30.0 {
                 m.shift_remove("target_timeout_s");
+            }
+            if !self.explore.reachable_only {
+                m.shift_remove("reachable_only");
             }
         }
         if let Some(serde_json::Value::Object(m)) = v.get_mut("slam") {
@@ -475,6 +483,7 @@ const SECTIONS: [(&str, &[(&str, Kind)]); 11] = [
             ("look360_m", Float),
             ("look_again_m", Float),
             ("target_timeout_s", Float),
+            ("reachable_only", Bool),
         ],
     ),
     (
@@ -846,9 +855,11 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
         t.entry("pitch_check_deg")
             .or_insert(toml::Value::Float(crate::pitch_check::THR_DEG));
     }
-    // [explore] target_timeout_s may be left out (Rust runtime only): 30 s, as before it existed
+    // [explore] target_timeout_s may be left out (Rust runtime only): 30 s, as before it existed; reachable_only
+    // likewise: off
     if let Some(toml::Value::Table(t)) = raw.get_mut("explore") {
         t.entry("target_timeout_s").or_insert(toml::Value::Float(30.0));
+        t.entry("reachable_only").or_insert(toml::Value::Boolean(false));
     }
     // [slam] still_only, spin_deg and reloc_look may be left out (Rust runtime only): every frame, 180 deg and
     // a turn, as before
@@ -1055,6 +1066,7 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
             look360_m: f(explore, "look360_m"),
             look_again_m: f(explore, "look_again_m"),
             target_timeout_s: f(explore, "target_timeout_s"),
+            reachable_only: b(explore, "reachable_only"),
         },
         behaviour: Behaviour {
             default,
