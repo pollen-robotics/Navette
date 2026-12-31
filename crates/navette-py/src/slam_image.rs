@@ -176,7 +176,8 @@ fn place_params(d: Option<&Bound<'_, PyDict>>) -> PyResult<PlaceParams> {
         cluster_deg,
         min_votes,
         min_margin,
-        vote_yaw
+        vote_yaw,
+        floor_attitude
     );
     Ok(p)
 }

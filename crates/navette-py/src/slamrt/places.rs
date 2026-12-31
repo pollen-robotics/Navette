@@ -40,11 +40,13 @@ dataclass! {
         min_votes: usize = PlaceParams::default().min_votes,
         min_margin: f64 = PlaceParams::default().min_margin,
         vote_yaw: bool = PlaceParams::default().vote_yaw,
+        floor_attitude: bool = PlaceParams::default().floor_attitude,
     }
 }
 
 params_conv!(PyPlaceParams, PlaceParams;
-    top_k, ratio, ransac_px, min_inliers, cluster_m, cluster_deg, min_votes, min_margin, vote_yaw);
+    top_k, ratio, ransac_px, min_inliers, cluster_m, cluster_deg, min_votes, min_margin, vote_yaw,
+    floor_attitude);
 
 dataclass! {
     /// A relocalisation's answer: the anchor pose (x, y, theta) in the map frame, or not accepted. entries: the

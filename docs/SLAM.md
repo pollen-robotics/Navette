@@ -367,6 +367,12 @@ Offline on the duck's explore2 run (2026-12-31, floor_relpose never solved): loo
 0.14/0.26/0.03/0.16 m (none without it), explore1's START still within 0.01 m; with the map images within 1 m of
 each look's place removed, no look is accepted (nor with min_inliers 20 or 15).
 
+`floor_attitude` (Rust runtime only, optional; absent = false, as before; `PlaceParams::floor_attitude`): the votes'
+floor relative pose takes each map image's recorded camera attitude (pitch, height) instead of the FloorCamera's
+fixed 15 deg / 0.273 m (the Reachy Mini on Poussah). The duck's images are 13-29 deg down (median 22) at 0.22-0.24 m.
+On explore2 it barely helps: 3 of 23 votes solve (1 with the fixed values), none in the START looks; accepted looks
+unchanged with vote_yaw (look 4 0.05 m instead of 0.03), still nothing accepted with the nearby images removed.
+
 Robot test 2026-11-22 (run 20261122-133756, one program, 4 STARTs; fixes found on the way: map only drive /
 look frames, the worker thread, place keyframes during turns): exploration ~10 min (corridor, living room; 148
 keyframe images, 7 look360 looks, no perception stall), then 3 carries (lift detected each time):

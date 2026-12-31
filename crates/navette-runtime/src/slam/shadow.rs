@@ -1951,6 +1951,7 @@ impl SlamShadow {
         let scfg = cfg.slam.clone();
         // the ORB votes' parameters from [slam] (the worker's and this thread's)
         opts.hooks.relocalisers.params.vote_yaw = scfg.vote_yaw;
+        opts.hooks.relocalisers.params.floor_attitude = scfg.floor_attitude;
         let vocab = Arc::new(Vocabulary::load(&scfg.vocab)?);
         let calib = cfg
             .adapter

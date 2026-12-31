@@ -754,3 +754,18 @@ fn test_slam_vote_yaw_is_optional() {
     let bad = text.replacen("[slam]\n", "[slam]\nvote_yaw = 1\n", 1);
     assert!(config::parse(&bad, robot_toml()).is_err());
 }
+
+#[test]
+fn test_slam_floor_attitude_is_optional() {
+    let cfg = config::load(robot_toml()).unwrap();
+    assert!(!cfg.slam.floor_attitude);
+    assert!(cfg.as_dict()["slam"].get("floor_attitude").is_none());
+    let text = std::fs::read_to_string(robot_toml()).unwrap();
+    let on = config::parse(
+        &text.replacen("[slam]\n", "[slam]\nfloor_attitude = true\n", 1),
+        robot_toml(),
+    )
+    .unwrap();
+    assert!(on.slam.floor_attitude);
+    assert_eq!(on.as_dict()["slam"]["floor_attitude"], true);
+}

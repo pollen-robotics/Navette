@@ -2200,3 +2200,14 @@ fn test_vote_yaw_reaches_the_relocalisers_params() {
     let b = shadow(&cfg, "run1", quiet());
     assert!(b.with_core(|c| c.hooks.relocalisers.params.vote_yaw));
 }
+
+#[test]
+fn test_floor_attitude_reaches_the_relocalisers_params() {
+    let tmp = tmp_dir("floor_attitude");
+    let mut cfg = slam_cfg(&tmp);
+    let a = shadow(&cfg, "run1", quiet());
+    assert!(!a.with_core(|c| c.hooks.relocalisers.params.floor_attitude)); // absent: as before
+    cfg.slam.floor_attitude = true;
+    let b = shadow(&cfg, "run1", quiet());
+    assert!(b.with_core(|c| c.hooks.relocalisers.params.floor_attitude));
+}

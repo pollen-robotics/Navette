@@ -76,6 +76,11 @@ pub struct PlaceParams {
     /// floor_relpose never solved, and the views of a look matched images taken facing elsewhere, so their
     /// votes' headings did not agree. false: as before.
     pub vote_yaw: bool,
+    /// relocalise_views, the floor relative pose: the map image's recorded camera attitude (PlaceDB.atts: the
+    /// pitch of its 'up', its height) instead of the FloorCamera's fixed pitch / height, when it has one
+    /// ([`FloorCamera::at_attitude`]). The duck's images (explore2, 2026-12-31): 13-29 deg down (median 22) at
+    /// 0.22-0.24 m, with its head and gait, not the hoverboard's fixed 15 deg at 0.273 m. false: as before.
+    pub floor_attitude: bool,
 }
 
 impl Default for PlaceParams {
@@ -90,6 +95,7 @@ impl Default for PlaceParams {
             min_votes: 4,
             min_margin: 2.0,
             vote_yaw: false,
+            floor_attitude: false,
         }
     }
 }
@@ -704,6 +710,10 @@ pub trait VoteSource {
     fn pose(&self, e: usize) -> Pose3;
     /// The entry's ORB keypoints and descriptors (floor_relpose).
     fn orb(&self, e: usize) -> (&[Kp], &[Desc]);
+    /// The entry's camera attitude at capture, if recorded (PlaceParams::floor_attitude).
+    fn att(&self, _e: usize) -> Option<Attitude> {
+        None
+    }
 }
 
 /// A saved map's place database (slam::mapstore): `arrays` in places.py's order, so the file is numpy's.
@@ -754,6 +764,9 @@ impl VoteSource for PlaceDB {
     }
     fn orb(&self, e: usize) -> (&[Kp], &[Desc]) {
         (&self.kps[e], &self.descs[e])
+    }
+    fn att(&self, e: usize) -> Option<Attitude> {
+        self.atts.get(e).copied().flatten()
     }
 }
 
@@ -853,6 +866,17 @@ impl FloorCamera {
     pub fn from_calib(path: impl AsRef<Path>) -> Result<Self, String> {
         let c = crate::rays::Calib::load(path.as_ref()).map_err(|e| e.to_string())?;
         Ok(Self::new(c.k, c.d.clone(), c.image_resolution[0] as usize))
+    }
+
+    /// This camera at a recorded attitude (up in the camera frame, height m, ...): pitch (down +) of the up
+    /// vector with any roll left out, height as recorded; the calibration and thresholds kept.
+    pub fn at_attitude(&self, att: &Attitude) -> Self {
+        let [ux, uy, uz, h, ..] = *att;
+        Self {
+            pitch_deg: (-uz).atan2(ux.hypot(uy)).to_degrees(),
+            height_m: h,
+            ..self.clone()
+        }
     }
 
     /// Image pixels -> normalised coordinates: cv2.undistortPoints of the pixels (as float64) scaled to the
@@ -1010,9 +1034,17 @@ pub fn relocalise_views(
         let [mut x, mut y, mut cam] = db.pose(e);
         if let Some(camera) = camera {
             let (ekp, edesc) = db.orb(e);
+            // the floor pose is solved in the image's camera frame: its own pitch and height when asked and known
+            let at = match db.att(e) {
+                Some(a) if p.floor_attitude && a[..4].iter().all(|x| x.is_finite()) => {
+                    Some(camera.at_attitude(&a))
+                }
+                _ => None,
+            };
+            let floor_cam = at.as_ref().unwrap_or(camera);
             let mut solved = false;
-            if let Some((fw, lf, yaw, ni)) = floor_relpose(ekp, edesc, kp, &v.desc, camera, 640, 0.8) {
-                if ni >= camera.min_inliers {
+            if let Some((fw, lf, yaw, ni)) = floor_relpose(ekp, edesc, kp, &v.desc, floor_cam, 640, 0.8) {
+                if ni >= floor_cam.min_inliers {
                     (x, y, cam) = (
                         x + fw * cam.cos() - lf * cam.sin(),
                         y + fw * cam.sin() + lf * cam.cos(),

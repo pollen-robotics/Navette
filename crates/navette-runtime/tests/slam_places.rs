@@ -9,8 +9,9 @@ use std::sync::{Arc, OnceLock};
 
 use image_reloc::*;
 use navette_runtime::slam::places::{
-    cluster_votes, floor_relpose, orb_features, relocalise_views, train_vocabulary, verify, Desc, Entry,
-    FloorCamera, Kp, PlaceDB, PlaceParams, Rel, View, Vocabulary, Vote, VoteSource, XFeatures, N_FEATURES,
+    cluster_votes, floor_relpose, orb_features, relocalise_views, train_vocabulary, verify, Attitude, Desc,
+    Entry, FloorCamera, Kp, PlaceDB, PlaceParams, Rel, View, Vocabulary, Vote, VoteSource, XFeatures,
+    N_FEATURES,
 };
 use navette_runtime::slam::{compose, inverse, Pose3};
 
@@ -335,6 +336,7 @@ struct OneImage {
     pose: Pose3,
     kp: Vec<Kp>,
     desc: Vec<Desc>,
+    att: Option<Attitude>,
 }
 
 impl VoteSource for OneImage {
@@ -346,6 +348,9 @@ impl VoteSource for OneImage {
     }
     fn orb(&self, _: usize) -> (&[Kp], &[Desc]) {
         (&self.kp, &self.desc)
+    }
+    fn att(&self, _: usize) -> Option<Attitude> {
+        self.att
     }
 }
 
@@ -381,6 +386,7 @@ fn vote_yaw_turns_the_vote_by_the_views_relative_yaw() {
         pose: [1.0, 2.0, 0.3],
         kp: ka,
         desc: desc.clone(),
+        att: None,
     };
     let views = vec![View::new(kb, desc, Rel::Heading(0.1))];
     let mut p = PlaceParams::default();
@@ -402,4 +408,62 @@ fn vote_yaw_turns_the_vote_by_the_views_relative_yaw() {
     // without a camera (no intrinsics) the flag changes nothing
     let none = relocalise_views(&db, &views, &p, None, None).all_votes[0];
     assert_eq!(none.theta, off.theta);
+}
+
+#[test]
+fn floor_camera_takes_a_recorded_attitude_and_keeps_the_old_default() {
+    let k = [[400.0, 0.0, 320.0], [0.0, 400.0, 180.0], [0.0, 0.0, 1.0]];
+    let cam = FloorCamera::new(k, vec![0.0; 5], 640);
+    assert_eq!((cam.pitch_deg, cam.height_m), (15.0, 0.273)); // nothing recorded: the Reachy Mini's, as before
+    let p = 22f64.to_radians();
+    let roll = 5f64.to_radians(); // left out of the pitch
+    let up = [roll.sin() * p.cos(), -roll.cos() * p.cos(), -p.sin()];
+    let at = cam.at_attitude(&[up[0], up[1], up[2], 0.23, 0.07, 0.0]);
+    assert!((at.pitch_deg - 22.0).abs() < 1e-9 && at.height_m == 0.23);
+    assert_eq!((at.k, &at.d, at.min_inliers), (cam.k, &cam.d, cam.min_inliers));
+}
+
+#[test]
+fn floor_attitude_solves_the_floor_pose_at_the_images_own_pitch_and_height() {
+    // the duck's camera: 25 deg down at 0.23 m; the FloorCamera at the old default (15 deg, 0.273 m)
+    let mut r = Rng::new(5);
+    let k = [[400.0, 0.0, 320.0], [0.0, 400.0, 180.0], [0.0, 0.0, 1.0]];
+    let cam = FloorCamera::new(k, vec![0.0; 5], 640);
+    let (h, pitch) = (0.23, 25f64.to_radians());
+    let pts: Vec<[f64; 3]> = (0..400)
+        .map(|_| [r.uniform(0.3, 2.0), r.uniform(-1.0, 1.0), 0.0])
+        .collect();
+    let motion = [0.20, 0.06, 8f64.to_radians()];
+    let (a, za) = project_floor(&pts, [0.0, 0.0, 0.0], h, pitch, &k);
+    let (b, zb) = project_floor(&pts, motion, h, pitch, &k);
+    let inside = |u: &[f64; 2]| u[0] > 0.0 && u[0] < 640.0 && u[1] > 0.0 && u[1] < 360.0;
+    let ok: Vec<usize> = (0..pts.len())
+        .filter(|&i| za[i] > 0.0 && zb[i] > 0.0 && inside(&a[i]) && inside(&b[i]))
+        .collect();
+    let f32s = |v: &[[f64; 2]]| -> Vec<Kp> { ok.iter().map(|&i| [v[i][0] as f32, v[i][1] as f32]).collect() };
+    let desc: Vec<Desc> = ok.iter().map(|_| r.desc()).collect();
+    let up = [0.0, -pitch.cos(), -pitch.sin()];
+    let db = OneImage {
+        pose: [1.0, 2.0, 0.0],
+        kp: f32s(&a),
+        desc: desc.clone(),
+        att: Some([up[0], up[1], up[2], h, 0.0, 0.0]),
+    };
+    let views = vec![View::new(f32s(&b), desc, Rel::Heading(0.0))];
+    let mut p = PlaceParams::default();
+    let off = relocalise_views(&db, &views, &p, None, Some(&cam)).all_votes[0];
+    p.floor_attitude = true;
+    let on = relocalise_views(&db, &views, &p, None, Some(&cam)).all_votes[0];
+    // on: the view's camera where it was (the image at (1, 2) heading 0, so the motion adds as is)
+    let e = |v: &Vote| (v.x - 1.0 - motion[0]).hypot(v.y - 2.0 - motion[1]);
+    assert!(e(&on) < 0.01, "{on:?}");
+    assert!((on.theta - motion[2]).abs() < 0.3f64.to_radians());
+    // off: as before, the fixed geometry (here: a wrong pose, or no pose and the image's place)
+    assert!(e(&off) > 0.02, "{off:?}");
+    // an image without a recorded attitude: the FloorCamera's geometry, as with the flag off
+    let db = OneImage { att: None, ..db };
+    assert_eq!(
+        relocalise_views(&db, &views, &p, None, Some(&cam)).all_votes[0],
+        off
+    );
 }
