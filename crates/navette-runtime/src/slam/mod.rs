@@ -117,6 +117,9 @@ pub trait Slam: Send {
     }
     /// RelocLook: the turn is over, relocalise (in the worker).
     fn request_end_look(&mut self);
+    /// `[slam] sweep_view_deg`: the look's next frames are a head sweep's, viewed by [`SweepViews`] (until the
+    /// look ends or is resumed). Default: nothing, they are viewed as a turn's (an implementation without it).
+    fn sweep_views(&mut self) {}
     /// `[slam] live`: the navigator's pose and map follow the loop closures (Python: `SlamLive(slam, log)`).
     fn make_live(&mut self) -> Box<dyn SlamLive>;
 }
@@ -137,6 +140,88 @@ pub trait SlamLive: Send {
     fn held(&self) -> Pose3;
 }
 
+/// `[slam] sweep_view_deg`: which frames of a head sweep become views of the relocalisation look. A view at
+/// every `spacing` of camera heading from the sweep's first frame (the first frame past each such heading),
+/// and at each end of the sweep (the frame furthest along, once the heading has come back half a spacing: a
+/// head that stops short of its yaw still has its end viewed); none within half a spacing of a view already
+/// taken in this sweep, so the way back adds nothing. Microduck 2026-12-31: view_deg (30) counted from the last
+/// view gave 0, +30, 0, -33, -2 deg for a +-60 deg sweep: 3 directions, its ends missed by a degree.
+///
+/// Generic over the frame (`T`: what the caller makes a view of), so that only the frames taken are worked on.
+pub struct SweepViews<T> {
+    /// rad between views
+    spacing: f64,
+    /// the first frame's heading (rad, relative to the look's anchor): the headings of the views are counted
+    /// from it, the frames' as `u` = their heading from it (a sweep spans less than a half turn)
+    origin: Option<f64>,
+    /// the previous frame's u
+    prev: Option<f64>,
+    /// +1 / -1: the way the heading goes; 0 until it is half a spacing from the origin
+    dir: f64,
+    /// the frame furthest along `dir` since the last end: (u, heading, frame)
+    peak: Option<(f64, f64, T)>,
+    /// the headings viewed in this sweep
+    taken: Vec<f64>,
+}
+
+impl<T: Clone> SweepViews<T> {
+    pub fn new(spacing_deg: f64) -> Self {
+        Self {
+            spacing: spacing_deg.to_radians(),
+            origin: None,
+            prev: None,
+            dir: 0.0,
+            peak: None,
+            taken: Vec::new(),
+        }
+    }
+
+    /// A frame of the sweep at heading `rel` (rad, relative to the look's anchor): the frames to view now as
+    /// (heading, frame), an end that this frame confirms first.
+    pub fn frame(&mut self, rel: f64, item: T) -> Vec<(f64, T)> {
+        let s = self.spacing;
+        let origin = *self.origin.get_or_insert(rel);
+        let u = wrap(rel - origin);
+        let mut out = Vec::new();
+        if self.dir == 0.0 && u.abs() >= s / 2.0 {
+            self.dir = u.signum(); // the sweep is under way
+        }
+        if self.dir != 0.0 {
+            match &self.peak {
+                // back half a spacing from the furthest frame: that was an end
+                Some((pu, ..)) if (pu - u) * self.dir >= s / 2.0 => {
+                    let (_, prel, pitem) = self.peak.take().expect("a peak");
+                    if self.is_new(prel) {
+                        self.taken.push(prel);
+                        out.push((prel, pitem));
+                    }
+                    self.dir = -self.dir;
+                    self.peak = Some((u, rel, item.clone()));
+                }
+                Some((pu, ..)) if (u - pu) * self.dir <= 0.0 => {} // not further along
+                _ => self.peak = Some((u, rel, item.clone())),
+            }
+        }
+        // a multiple of the spacing passed since the previous frame (the first frame is on one: u = 0)
+        let crossed = self
+            .prev
+            .is_none_or(|p| (p.min(u) / s).ceil() <= (p.max(u) / s).floor());
+        self.prev = Some(u);
+        if crossed && self.is_new(rel) {
+            self.taken.push(rel);
+            out.push((rel, item));
+        }
+        out
+    }
+
+    /// No view of this sweep within half a spacing of `rel`.
+    fn is_new(&self, rel: f64) -> bool {
+        self.taken
+            .iter()
+            .all(|&t| wrap(rel - t).abs() >= self.spacing / 2.0)
+    }
+}
+
 /// A navigator wrapper for a START that relocalises first (slam_shadow.py `RelocLook`): once the controller
 /// drives, turn in place look_deg at look_w, feeding the navigator's map (observe) and the shadow's views;
 /// then shadow.request_end_look() while the robot holds still (shadow.relocalising); then the navigator
@@ -145,17 +230,43 @@ pub trait SlamLive: Send {
 /// after_sweep (`[slam] reloc_look = "sweep"`): the START survey's head sweep was the look (the loop began it
 /// and ended it): hold while it relocalises; accepted, no turn; not accepted, the turn resumes that look, its
 /// views added to the sweep's.
+///
+/// `[slam] look_sweeps` N > 0: sweep, turn, sweep. A sweep not accepted is followed, while fewer than N were
+/// made, by a turn of look_deg (resuming the look) that ends without relocalising: the wrapper then asks the
+/// loop for a head sweep ([`Nav::take_reloc_sweep`]; the survey waits to be still and sweeps, its views join
+/// the look) and holds; the loop ends that look with the sweep ([`Nav::end_reloc_sweep`]), and its result
+/// decides as the first sweep's did. After the N-th sweep not accepted: give up (drive on, the shadow retries
+/// while driving), as after a failed turn.
+///
+/// `[slam] look_net`: the turn ends on the net heading change from its start (unwrapped) instead of the summed
+/// |heading steps|, which a swaying gait inflates.
 pub struct RelocLook {
     pub nav: Box<dyn Nav>,
     shadow: SharedSlam,
     cfg: SlamCfg,
     is_driving: Box<dyn Fn() -> bool + Send>,
+    /// The current turn: summed |heading steps| and their signed sum (the net change, unwrapped).
     turned: f64,
+    net: f64,
     last_h: Option<f64>,
     pub done: bool,
     then_stop: bool,
     /// The sweep's relocalisation: None without one; Some(false) until its result is known; Some(true) after.
     sweep_checked: Option<bool>,
+    /// `[slam] look_sweeps`: head sweeps made in this look (the START survey's included).
+    swept: usize,
+    /// `[slam] look_sweeps`: a head sweep asked of the loop.
+    sweep: SweepAsk,
+}
+
+/// A RelocLook's head sweep asked of the loop (`[slam] look_sweeps`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SweepAsk {
+    None,
+    /// Asked, the loop has not begun it.
+    Wanted,
+    /// Begun by the loop, not over.
+    Running,
 }
 
 impl RelocLook {
@@ -172,10 +283,13 @@ impl RelocLook {
             cfg: cfg.clone(),
             is_driving,
             turned: 0.0,
+            net: 0.0,
             last_h: None,
             done: false,
             then_stop,
             sweep_checked: None,
+            swept: 0,
+            sweep: SweepAsk::None,
         }
     }
 
@@ -183,7 +297,13 @@ impl RelocLook {
     /// turn only if it was not accepted.
     pub fn after_sweep(mut self) -> Self {
         self.sweep_checked = Some(false);
+        self.swept = 1;
         self
+    }
+
+    /// `[slam] look_sweeps`: head sweeps made in this look so far (the START survey's included).
+    pub fn sweeps(&self) -> usize {
+        self.swept
     }
 
     fn reloc(finished: bool) -> NavOut {
@@ -209,6 +329,11 @@ impl Nav for RelocLook {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .relocalising();
+        if self.sweep != SweepAsk::None {
+            // [slam] look_sweeps: the loop sweeps the head (it steps no navigator meanwhile): hold still
+            self.nav.observe(t, pose, scan, cam_h);
+            return Self::reloc(false);
+        }
         if self.sweep_checked == Some(false) {
             // the sweep's look is relocalising (the loop ended it with the survey): hold still
             if relocalising || !(self.is_driving)() {
@@ -222,6 +347,12 @@ impl Nav for RelocLook {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .needs_reloc();
+            // [slam] look_sweeps: not accepted after the last sweep: give up, no turn (its end_look was the
+            // last relocalisation; the shadow retries while driving)
+            let sweeps = self.cfg.look_sweeps.max(0) as usize;
+            if sweeps > 0 && self.swept >= sweeps {
+                self.done = true;
+            }
         }
         if self.done && relocalising {
             // relocalising: hold still
@@ -253,10 +384,25 @@ impl Nav for RelocLook {
                 pose[2]
             }
         };
-        self.turned += wrap(pose[2] - last_h).abs();
+        let d = wrap(pose[2] - last_h);
+        self.turned += d.abs();
+        self.net += d;
         self.last_h = Some(pose[2]);
         self.nav.observe(t, pose, scan, cam_h);
-        if self.turned >= self.cfg.look_deg.to_radians() {
+        // [slam] look_net: the net change from the turn's start, which a sway back and forth does not inflate
+        let turned = if self.cfg.look_net {
+            self.net.abs()
+        } else {
+            self.turned
+        };
+        if turned >= self.cfg.look_deg.to_radians() {
+            if self.cfg.look_sweeps > 0 {
+                // [slam] look_sweeps: the turn is over, a head sweep next (the look stays open: the sweep's
+                // views join it; the loop ends it with the sweep, its result decides)
+                self.sweep = SweepAsk::Wanted;
+                (self.turned, self.net, self.last_h) = (0.0, 0.0, None);
+                return Self::reloc(false);
+            }
             self.done = true;
             self.shadow
                 .lock()
@@ -323,6 +469,21 @@ impl Nav for RelocLook {
     }
     fn reloc_done(&self) -> Option<bool> {
         Some(self.done)
+    }
+    fn take_reloc_sweep(&mut self) -> bool {
+        if self.sweep == SweepAsk::Wanted {
+            self.sweep = SweepAsk::Running;
+            return true;
+        }
+        false
+    }
+    fn end_reloc_sweep(&mut self) {
+        if self.sweep == SweepAsk::Running {
+            // its look relocalising: hold until its result is known, then as after the first sweep
+            self.sweep = SweepAsk::None;
+            self.sweep_checked = Some(false);
+            self.swept += 1;
+        }
     }
     fn as_any(&self) -> &dyn std::any::Any {
         self

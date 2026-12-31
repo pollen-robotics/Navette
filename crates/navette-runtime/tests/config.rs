@@ -275,6 +275,7 @@ fn test_slam_takes_survey_frames_only_with_still_only_or_a_sweep_look() {
     assert!(
         !slam_takes_survey_frame(false, SweepLook::Off)
             && !slam_takes_survey_frame(false, SweepLook::Pending)
+            && !slam_takes_survey_frame(false, SweepLook::Resume)
     );
     // still_only: its frames to map from; a sweep look: its views
     assert!(slam_takes_survey_frame(true, SweepLook::Off) && slam_takes_survey_frame(false, SweepLook::Open));
@@ -835,4 +836,43 @@ fn test_slam_floor_attitude_is_optional() {
     .unwrap();
     assert!(on.slam.floor_attitude);
     assert_eq!(on.as_dict()["slam"]["floor_attitude"], true);
+}
+
+#[test]
+fn test_slam_sweep_view_deg_look_net_and_look_sweeps_are_optional_and_checked() {
+    // absent: 0 / false / 0, as before, and left out of the dict
+    let cfg = config::load(robot_toml()).unwrap();
+    assert_eq!(
+        (cfg.slam.sweep_view_deg, cfg.slam.look_net, cfg.slam.look_sweeps),
+        (0.0, false, 0)
+    );
+    for key in ["sweep_view_deg", "look_net", "look_sweeps"] {
+        assert!(cfg.as_dict()["slam"].get(key).is_none(), "{key}");
+    }
+    let text = std::fs::read_to_string(robot_toml()).unwrap();
+    let with = |v: &str| text.replacen("[slam]\n", &format!("[slam]\n{v}\n"), 1);
+    let on = config::parse(&with("sweep_view_deg = 15.0\nlook_net = true"), robot_toml()).unwrap();
+    assert_eq!((on.slam.sweep_view_deg, on.slam.look_net), (15.0, true));
+    assert_eq!(on.as_dict()["slam"]["sweep_view_deg"], 15.0);
+    assert_eq!(on.as_dict()["slam"]["look_net"], true);
+    for bad in [
+        "sweep_view_deg = -1.0",
+        "look_net = 1",
+        "look_sweeps = -1",
+        "look_sweeps = 1.5",
+    ] {
+        assert!(config::parse(&with(bad), robot_toml()).is_err(), "{bad}");
+    }
+    // look_sweeps needs the sweep look
+    let turn = config::parse(&with("look_sweeps = 3"), robot_toml());
+    assert!(turn.unwrap_err().0.contains("look_sweeps"));
+    let survey = "\n[survey]\nenabled = true\nstill_s = 1.0\nstill_v = 0.02\nstill_w = 0.05\nevery_m = 1.0\n\
+                  every_deg = 0.0\nyaw_deg = 60.0\nsettle_s = 0.5\n";
+    let sweep = config::parse(
+        &format!("{}{survey}", with("reloc_look = \"sweep\"\nlook_sweeps = 3")),
+        robot_toml(),
+    )
+    .unwrap();
+    assert_eq!(sweep.slam.look_sweeps, 3);
+    assert_eq!(sweep.as_dict()["slam"]["look_sweeps"], 3);
 }

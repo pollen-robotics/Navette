@@ -213,6 +213,22 @@ pub struct Slam {
     /// Microduck 2026-12-26 (goto6 offline): a sweep alone 7 of 10, sweep + turn 9 of 10, no false match.
     /// Optional, Rust runtime only: absent = "turn".
     pub reloc_look: String,
+    /// deg: a head sweep's views of the relocalisation look (`reloc_look = "sweep"`) at every this much of
+    /// camera heading from the sweep's first frame, its ends included, none within half of it of a view of the
+    /// same sweep (`slam::SweepViews`). Microduck 2026-12-31: with view_deg 30 counted from the last view, a
+    /// +-60 deg sweep gave 5 views at 0, +30, 0, -33, -2 deg: 3 directions, none near +-60. Optional, Rust
+    /// runtime only: absent = 0, a sweep's views as a turn's (view_deg from the last), as before.
+    pub sweep_view_deg: f64,
+    /// The relocalisation turn ends on the net heading change from its start (unwrapped), not the sum of
+    /// |heading steps| (`RelocLook`). Microduck 2026-12-31: its sway summed to 222 deg for 142 net, the turn
+    /// stopped early. Optional, Rust runtime only: absent = false, the sum, as before.
+    pub look_net: bool,
+    /// Head sweeps in all of a START's relocalisation look (`reloc_look = "sweep"`): after a sweep not accepted,
+    /// turn the body look_deg, wait to be still, sweep again and relocalise with all the look's views so far;
+    /// up to this many sweeps (so one turn fewer), then give up as after a failed turn. A robot that looks with
+    /// its head, its body turning slowly (Microduck). Optional, Rust runtime only: absent = 0, the sweep then one
+    /// turn of look_deg and its relocalisation, as before.
+    pub look_sweeps: i64,
 }
 
 /// Python's `SLAM_OFF`.
@@ -235,6 +251,9 @@ pub fn slam_off() -> Slam {
         vote_yaw: false,
         floor_attitude: false,
         reloc_look: "turn".into(),
+        sweep_view_deg: 0.0,
+        look_net: false,
+        look_sweeps: 0,
     }
 }
 
@@ -406,6 +425,15 @@ impl Config {
             if self.slam.reloc_look == "turn" {
                 m.shift_remove("reloc_look");
             }
+            if self.slam.sweep_view_deg == 0.0 {
+                m.shift_remove("sweep_view_deg");
+            }
+            if !self.slam.look_net {
+                m.shift_remove("look_net");
+            }
+            if self.slam.look_sweeps == 0 {
+                m.shift_remove("look_sweeps");
+            }
         }
         v
     }
@@ -559,6 +587,9 @@ const SLAM_FIELDS: &[(&str, Kind)] = &[
     ("vote_yaw", Bool),
     ("floor_attitude", Bool),
     ("reloc_look", Str),
+    ("sweep_view_deg", Float),
+    ("look_net", Bool),
+    ("look_sweeps", Int),
 ];
 
 /// `[survey]`, optional (Rust runtime only).
@@ -892,6 +923,9 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
         t.entry("floor_attitude").or_insert(toml::Value::Boolean(false));
         t.entry("reloc_look")
             .or_insert(toml::Value::String("turn".into()));
+        t.entry("sweep_view_deg").or_insert(toml::Value::Float(0.0));
+        t.entry("look_net").or_insert(toml::Value::Boolean(false));
+        t.entry("look_sweeps").or_insert(toml::Value::Integer(0));
     }
     let mut tables = Vec::new();
     for (name, fields) in SECTIONS {
@@ -984,6 +1018,9 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
             vote_yaw: b(t, "vote_yaw"),
             floor_attitude: b(t, "floor_attitude"),
             reloc_look: s(t, "reloc_look"),
+            sweep_view_deg: f(t, "sweep_view_deg"),
+            look_net: b(t, "look_net"),
+            look_sweeps: i(t, "look_sweeps"),
         },
         None => slam_off(),
     };
@@ -1025,6 +1062,11 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
         if slam.reloc_look == "sweep" && !(survey.enabled && survey.yaw_deg > 0.0) {
             return Err(ConfigError(format!(
                 "{shown}: [slam] reloc_look = 'sweep' needs [survey] enabled with a head (yaw_deg > 0)"
+            )));
+        }
+        if slam.look_sweeps > 0 && slam.reloc_look != "sweep" {
+            return Err(ConfigError(format!(
+                "{shown}: [slam] look_sweeps > 0 needs reloc_look = 'sweep'"
             )));
         }
     }

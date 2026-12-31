@@ -46,7 +46,7 @@ use super::reloc_worker::{
 };
 use super::view::{jpeg, SlamView};
 use super::xfeat::FeatureExtractor;
-use super::{compose, inverse, wrap, Pose3, Slam, SlamLive};
+use super::{compose, inverse, wrap, Pose3, Slam, SlamLive, SweepViews};
 use crate::config::{Config, Slam as SlamCfg};
 use crate::controller::{panic_message, Log};
 use crate::handling::HandlingDetector;
@@ -651,6 +651,9 @@ pub struct ShadowCore {
     /// The last look, when it was not accepted: `[slam] reloc_look = "sweep"` resumes it for the turn
     /// (resume_look), its views kept.
     pub failed_look: Option<Look>,
+    /// `[slam] sweep_view_deg`: the open look's frames are a head sweep's (sweep_views), until it ends or is
+    /// resumed; the frames held are (picture, attitude).
+    sweep: Option<SweepViews<(Gray, Option<[f64; 6]>)>>,
     pub fix_look: Option<Look>,
     pub hooks: Hooks,
     /// slam_shadow.TRIM
@@ -669,6 +672,7 @@ enum Job {
     Step(Box<StepArgs>),
     BeginLook(Pose3),
     ResumeLook(Pose3),
+    SweepViews,
     EndLook,
     UpdateView,
     PriorPoints,
@@ -682,6 +686,7 @@ impl Job {
             Job::Step(_) => "_step",
             Job::BeginLook(_) => "_begin_look",
             Job::ResumeLook(_) => "_resume_look",
+            Job::SweepViews => "sweep_views",
             Job::EndLook => "end_look",
             Job::UpdateView => "_update_view",
             Job::PriorPoints => "prior_points",
@@ -759,6 +764,13 @@ impl ShadowCore {
                 self.resume_look(p);
                 Ok(())
             }
+            Job::SweepViews => {
+                // [slam] sweep_view_deg: 0, a sweep's frames are viewed as a turn's, as before
+                if self.look.is_some() && self.cfg.sweep_view_deg > 0.0 {
+                    self.sweep = Some(SweepViews::new(self.cfg.sweep_view_deg));
+                }
+                Ok(())
+            }
             Job::EndLook => self.end_look().map(|_| ()),
             Job::UpdateView => {
                 self.update_view();
@@ -823,22 +835,16 @@ impl ShadowCore {
             let look = self.look.as_ref().expect("a look");
             let rel = wrap(cam - look.anchor[2]);
             if let Some(gray) = &a.gray {
-                if look
+                if let Some(sweep) = self.sweep.as_mut() {
+                    // [slam] sweep_view_deg: a head sweep's views, at the spacing and its ends
+                    for (rel, (gray, att)) in sweep.frame(rel, (gray.clone(), att)) {
+                        self.add_look_view(rel, &gray, att)?;
+                    }
+                } else if look
                     .last
                     .is_none_or(|l| wrap(rel - l).to_degrees().abs() >= self.cfg.view_deg)
                 {
-                    let (kp, desc) = orb_features(gray, N_FEATURES);
-                    let xf = self.xfeat_of(gray)?;
-                    let look = self.look.as_mut().expect("a look");
-                    look.views.push(View {
-                        kp: Some(kp),
-                        desc,
-                        rel: Rel::Heading(rel),
-                        xf,
-                        att,
-                    });
-                    look.grays.push(gray.clone());
-                    look.last = Some(rel);
+                    self.add_look_view(rel, gray, att)?;
                 }
             }
         } else if a.driving
@@ -1071,9 +1077,27 @@ impl ShadowCore {
 
     // --- the relocalisation look
 
+    /// A view of the open look at heading `rel` (rad, from its anchor).
+    fn add_look_view(&mut self, rel: f64, gray: &Gray, att: Option<[f64; 6]>) -> Result<(), String> {
+        let (kp, desc) = orb_features(gray, N_FEATURES);
+        let xf = self.xfeat_of(gray)?;
+        let look = self.look.as_mut().expect("a look");
+        look.views.push(View {
+            kp: Some(kp),
+            desc,
+            rel: Rel::Heading(rel),
+            xf,
+            att,
+        });
+        look.grays.push(gray.clone());
+        look.last = Some(rel);
+        Ok(())
+    }
+
     fn begin_look(&mut self, cam_pose: Pose3) {
         self.after_handling();
         self.failed_look = None;
+        self.sweep = None;
         let frames = self.chunk().frames as i64;
         self.look = Some(Look {
             anchor: cam_pose,
@@ -1098,6 +1122,7 @@ impl ShadowCore {
     /// after the head sweep adds its views to the sweep's). Without one (the sweep had no reference, or was
     /// cut short), a fresh look from cam_pose.
     fn resume_look(&mut self, cam_pose: Pose3) {
+        self.sweep = None; // a turn's views
         match self.failed_look.take() {
             Some(mut look) => {
                 look.last = None; // the turn's first frame is a view
@@ -1108,6 +1133,7 @@ impl ShadowCore {
     }
 
     fn end_look_(&mut self) -> Result<Option<PlaceResult>, String> {
+        self.sweep = None;
         let look = self.look.take();
         match look {
             Some(look) if self.has_reference(false) => {
@@ -2040,6 +2066,7 @@ impl SlamShadow {
             chunks: Vec::new(),
             look: None,
             failed_look: None,
+            sweep: None,
             fix_look: None,
             hooks: opts.hooks.clone(),
             trim: TRIM,
@@ -2221,6 +2248,12 @@ impl SlamShadow {
     pub fn resume_look(&self, cam_pose: Pose3) -> Result<(), String> {
         self.sh.set_status("relocalising: turning".into());
         self.submit(Job::ResumeLook(cam_pose))
+    }
+
+    /// `[slam] sweep_view_deg`: the open look's next frames are a head sweep's (see [`SweepViews`]), until it
+    /// ends or is resumed. Nothing with sweep_view_deg 0 or without an open look.
+    pub fn sweep_views(&self) -> Result<(), String> {
+        self.submit(Job::SweepViews)
     }
 
     /// End the look and relocalise (in the worker if threaded); relocalising is true until it is done.
@@ -2502,6 +2535,12 @@ impl Slam for SlamShadow {
     fn resume_look(&mut self, pose: Pose3) {
         if let Err(e) = SlamShadow::resume_look(self, pose) {
             self.sh.log(&format!("slam: _resume_look failed: {e}"));
+        }
+    }
+
+    fn sweep_views(&mut self) {
+        if let Err(e) = SlamShadow::sweep_views(self) {
+            self.sh.log(&format!("slam: sweep_views failed: {e}"));
         }
     }
 

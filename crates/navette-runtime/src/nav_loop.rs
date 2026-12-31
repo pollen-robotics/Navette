@@ -228,6 +228,12 @@ pub trait Nav: Send {
     fn reloc_done(&self) -> Option<bool> {
         None
     }
+    /// `[slam] look_sweeps`: a RelocLook asks for a head sweep of its look now (true once: the loop begins it).
+    fn take_reloc_sweep(&mut self) -> bool {
+        false
+    }
+    /// `[slam] look_sweeps`: the loop's head sweep for the RelocLook is over, its look ended (relocalising).
+    fn end_reloc_sweep(&mut self) {}
     /// For tests: downcast to the concrete navigator.
     fn as_any(&self) -> &dyn Any;
 }
@@ -398,6 +404,9 @@ pub enum SweepLook {
     Off,
     /// The START needs one: it begins with the survey's first still frame.
     Pending,
+    /// `[slam] look_sweeps`: a later sweep of a look already open (the RelocLook turned since): its views
+    /// join it from the survey's first still frame.
+    Resume,
     /// Begun: the survey's still frames are its views; it ends with the survey.
     Open,
 }
@@ -1887,8 +1896,9 @@ pub fn run(
                 if !matches!(state, CtrlState::Starting | CtrlState::Driving) {
                     // stopped: no survey (the head back ahead; the next START surveys)
                     survey_pending = false;
-                    if let (Some(s), SweepLook::Open) = (&slam, sweep_look) {
+                    if let (Some(s), SweepLook::Open | SweepLook::Resume) = (&slam, sweep_look) {
                         locked(s).request_end_look(); // stopped mid-sweep: what it saw is relocalised
+                        nav.end_reloc_sweep();
                     }
                     sweep_look = SweepLook::Off;
                     if sv.active() {
@@ -1896,6 +1906,11 @@ pub fn run(
                         paused += t - pause_from.take().unwrap_or(t);
                         t_prev = None;
                     }
+                } else if !sv.active() && state == CtrlState::Driving && nav.take_reloc_sweep() {
+                    // [slam] look_sweeps: the RelocLook turned, its look's next head sweep (it waits to be still)
+                    sv.begin(t);
+                    pause_from = Some(t);
+                    sweep_look = SweepLook::Resume;
                 } else if !sv.active()
                     && state == CtrlState::Driving
                     && (survey_pending || (mode != "teleop" && sv.due([x, y, th])))
@@ -1910,6 +1925,12 @@ pub fn run(
                         if f == Some(SurveyFrame::Look) && sweep_look == SweepLook::Pending {
                             // the sweep's look starts with its first still frame: its anchor = this camera pose
                             locked(s).begin_look(pose);
+                            locked(s).sweep_views(); // [slam] sweep_view_deg (nothing at 0)
+                            sweep_look = SweepLook::Open;
+                        }
+                        if f == Some(SurveyFrame::Look) && sweep_look == SweepLook::Resume {
+                            // [slam] look_sweeps: the look stays open (its anchor kept); this sweep's views join it
+                            locked(s).sweep_views();
                             sweep_look = SweepLook::Open;
                         }
                         if f.is_none() && sweep_look != SweepLook::Off {
@@ -1919,6 +1940,7 @@ pub fn run(
                                 locked(s).begin_look(pose);
                             }
                             locked(s).request_end_look();
+                            nav.end_reloc_sweep(); // [slam] look_sweeps: the RelocLook waits for its result
                             sweep_look = SweepLook::Off;
                         }
                     }

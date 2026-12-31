@@ -360,6 +360,14 @@ drifted ~15 deg; with a map of the first 60 s only, none of 19 sweeps away from 
 robot at its keyframe's position: within the keyframe spacing (0.5 m). In "relocalise" mode with a chunk already
 placed, a sweep not accepted does not turn (RelocLook reads needs_reloc).
 
+With it (Rust runtime only, optional, each absent = as above): `sweep_view_deg` (0) views a sweep at every that
+much of camera heading from its first frame, its ends included, none within half of it of a view of the same sweep
+(`slam::SweepViews`; the duck's START sweep of 2026-12-31 gave 5 views in 3 directions, none near +-60 deg);
+`look_net` (false) ends RelocLook's turn on the net heading change, not the summed steps that a sway inflates (222
+deg summed for 142 net); `look_sweeps` N (0) sweeps, turns look_deg, waits to be still and sweeps again, up to N
+sweeps (N - 1 turns), each sweep's end relocalising all the look's views so far, then gives up as after a failed
+turn (needs reloc_look = "sweep").
+
 `vote_yaw` (Rust runtime only, optional; absent = false, as before; `PlaceParams::vote_yaw`): an image vote whose
 floor relative pose does not solve takes the yaw between the view and its map image (median azimuth difference of
 their fundamental-matrix inliers, `places::relative_yaw`) instead of assuming the view looked where the image did.

@@ -10,7 +10,7 @@ mod helpers;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -33,7 +33,7 @@ use navette_runtime::slam::shadow::{
     RETRY_VIEWS,
 };
 use navette_runtime::slam::xfeat::FeatureExtractor;
-use navette_runtime::slam::{compose, inverse, wrap, Pose3, Slam};
+use navette_runtime::slam::{compose, inverse, wrap, Pose3, Slam, SweepViews};
 use navette_runtime::testing::fakes::{
     CameraOptions, FakeBase, FakeNavigator, FakeRobot, FakeUpFilter, FakeWorld,
 };
@@ -1766,6 +1766,8 @@ struct LookShadow {
     /// None: request_end_look leaves it relocalising (the test ends it); Some(accepted): done at once, and
     /// needs_reloc false if accepted
     auto: Option<bool>,
+    /// sweep_views calls (`[slam] look_sweeps`: one per head sweep), apart from `calls`
+    sweeps: Arc<AtomicUsize>,
 }
 
 impl LookShadow {
@@ -1775,6 +1777,7 @@ impl LookShadow {
             calls: calls.clone(),
             needs: Arc::new(AtomicBool::new(true)),
             auto,
+            sweeps: Arc::default(),
         }
     }
 }
@@ -1837,6 +1840,9 @@ impl Slam for LookShadow {
     }
     fn resume_look(&mut self, pose: Pose3) {
         self.calls.lock().unwrap().push(format!("resume {pose:?}"));
+    }
+    fn sweep_views(&mut self) {
+        self.sweeps.fetch_add(1, Ordering::SeqCst);
     }
     fn request_end_look(&mut self) {
         self.calls.lock().unwrap().push("end".into());
@@ -2124,11 +2130,21 @@ impl Head for SweepHead {
 /// still frame, ended with it); accepted, it stops without turning; not accepted, it turns look_deg, the turn
 /// resuming the sweep's look.
 fn sweep_reloc_mode(accepted: bool) -> (Vec<String>, f64) {
-    let tmp = tmp_dir(if accepted {
-        "loop-sweep-ok"
-    } else {
-        "loop-sweep-fail"
-    });
+    let (calls, turned, _) = sweep_reloc_run(
+        if accepted {
+            "loop-sweep-ok"
+        } else {
+            "loop-sweep-fail"
+        },
+        accepted,
+        |_| {},
+    );
+    (calls, turned)
+}
+
+/// sweep_reloc_mode with the config changed by `edit`: the calls, the turn, the head sweeps (sweep_views).
+fn sweep_reloc_run(name: &str, accepted: bool, edit: impl FnOnce(&mut Config)) -> (Vec<String>, f64, usize) {
+    let tmp = tmp_dir(name);
     let mut cfg = loop_cfg(&tmp);
     cfg.survey = config::Survey {
         enabled: true,
@@ -2143,14 +2159,13 @@ fn sweep_reloc_mode(accepted: bool) -> (Vec<String>, f64) {
     cfg.slam.reloc_look = "sweep".into();
     cfg.slam.look_deg = 90.0;
     cfg.slam.live = false; // the fake shadow has no live part
+    edit(&mut cfg);
     let (logs, _) = logger();
     let relocalising = Arc::new(AtomicBool::new(false));
     let calls: Arc<Mutex<Vec<String>>> = Arc::default();
-    let sh: Arc<Mutex<Box<dyn Slam>>> = Arc::new(Mutex::new(Box::new(LookShadow::new(
-        &relocalising,
-        &calls,
-        Some(accepted),
-    ))));
+    let shadow = LookShadow::new(&relocalising, &calls, Some(accepted));
+    let sweeps = shadow.sweeps.clone();
+    let sh: Arc<Mutex<Box<dyn Slam>>> = Arc::new(Mutex::new(Box::new(shadow)));
     let out = tmp.join("run");
     std::fs::create_dir_all(&out).unwrap();
     let head: Box<dyn Head> = Box::new(SweepHead(Arc::default()));
@@ -2161,7 +2176,7 @@ fn sweep_reloc_mode(accepted: bool) -> (Vec<String>, f64) {
     r.wait(
         || r.ctrl().state() == CtrlState::Idle && !r.ctrl().reason().is_empty(),
         "the stop",
-        30.0,
+        60.0,
     );
     let turned = r.world.theta();
     r.end();
@@ -2173,7 +2188,7 @@ fn sweep_reloc_mode(accepted: bool) -> (Vec<String>, f64) {
         .iter()
         .map(|c| c.split(' ').next().unwrap().to_owned())
         .collect();
-    (calls, turned)
+    (calls, turned, sweeps.load(Ordering::SeqCst))
 }
 
 #[test]
@@ -2188,6 +2203,243 @@ fn test_the_loop_turns_after_a_start_sweep_not_accepted() {
     let (calls, turned) = sweep_reloc_mode(false);
     assert_eq!(calls, ["begin", "end", "resume", "end"]);
     assert!(turned.abs() > 60f64.to_radians(), "turned {turned}");
+}
+
+// ------------------------------------------------------------------ [slam] sweep_view_deg, look_net, look_sweeps
+
+/// A +-58 deg head sweep (the head stopping 2 deg short of its 60), 2.9 deg a frame, after 5 frames straight
+/// ahead with a little sway, back to straight ahead: camera headings (deg) from its start.
+fn sweep_headings() -> Vec<f64> {
+    let mut h: Vec<f64> = (0..5).map(|k| 0.3 * (k as f64).sin()).collect();
+    h.extend((0..=20).map(|k| 2.9 * k as f64)); // 0 .. +58
+    h.extend((1..=40).map(|k| 58.0 - 2.9 * k as f64)); // .. -58
+    h.extend((1..=20).map(|k| -58.0 + 2.9 * k as f64)); // .. 0
+    h.extend([0.0, 0.2, -0.1]); // the head back: straight ahead
+    h
+}
+
+/// The views of a sweep: one at every spacing (the first frame past it), both ends although the head stopped
+/// short of a multiple of the spacing, none repeated on the way back; the same from any start heading.
+#[test]
+fn test_sweep_views_come_at_the_spacing_with_the_ends_and_no_repeat() {
+    for start in [0.0, 3.0] {
+        // 3.0 rad: the sweep crosses +-pi
+        let mut sw = SweepViews::new(15.0);
+        let mut views = Vec::new();
+        for (k, h) in sweep_headings().into_iter().enumerate() {
+            for (rel, frame) in sw.frame(wrap(start + h.to_radians()), k) {
+                views.push((wrap(rel - start).to_degrees(), frame));
+            }
+        }
+        let rel: Vec<f64> = views.iter().map(|v| v.0).collect();
+        assert_eq!(rel.len(), 9, "{rel:?}");
+        // every multiple of 15 deg within the sweep, within a frame's step past it
+        for line in [-45.0, -30.0, -15.0, 0.0, 15.0, 30.0, 45.0] {
+            assert!(
+                rel.iter()
+                    .any(|&r| (r - line).abs() <= 2.9 + 1e-9 && r.abs() >= line.abs() - 0.5),
+                "{line}: {rel:?}"
+            );
+        }
+        // the ends: the furthest frames each way (+-58), viewed when the head has come back half a spacing
+        assert!(rel.iter().any(|&r| (r - 58.0).abs() < 1e-9) && rel.iter().any(|&r| (r + 58.0).abs() < 1e-9));
+        for (i, a) in rel.iter().enumerate() {
+            for b in &rel[i + 1..] {
+                assert!((a - b).abs() >= 7.5, "two views within half a spacing: {rel:?}");
+            }
+        }
+        // the frames given back are the frames of those headings
+        let h = sweep_headings();
+        assert!(views.iter().all(|&(r, k)| (h[k] - r).abs() < 1e-9));
+    }
+}
+
+/// The shadow's side: with sweep_view_deg, a sweep's frames (after sweep_views) are viewed by SweepViews; at 0,
+/// sweep_views changes nothing, a sweep's views are a turn's (view_deg from the last), as before.
+#[test]
+fn test_the_shadow_views_a_sweep_at_sweep_view_deg() {
+    let tmp = tmp_dir("sweep-views");
+    let s = seq();
+    let views = |cfg: &Config, call: bool| {
+        let b = shadow(cfg, "run1", quiet());
+        let anchor = s.odom[0];
+        b.begin_look(anchor).unwrap();
+        if call {
+            b.sweep_views().unwrap();
+        }
+        for (i, h) in sweep_headings().into_iter().enumerate() {
+            let a = args(s, i, anchor, h.to_radians(), Some(gray(64, 36, 128)), false);
+            b.step(a).unwrap();
+        }
+        b.with_core(|c| {
+            c.look
+                .as_ref()
+                .unwrap()
+                .views
+                .iter()
+                .map(|v| match v.rel {
+                    Rel::Heading(r) => (r.to_degrees() * 10.0).round() / 10.0,
+                    Rel::Pose(_) => unreachable!(),
+                })
+                .collect::<Vec<f64>>()
+        })
+    };
+    let mut cfg = slam_cfg(&tmp);
+    let before = views(&cfg, false);
+    assert_eq!(views(&cfg, true), before); // sweep_view_deg 0: as before
+    cfg.slam.sweep_view_deg = 15.0;
+    let at = views(&cfg, true);
+    assert_eq!(
+        at,
+        [0.0, 17.4, 31.9, 46.4, 58.0, -17.4, -31.9, -46.4, -58.0],
+        "before: {before:?}"
+    );
+    assert_eq!(views(&cfg, false), before); // without sweep_views: a turn's views
+}
+
+/// A turn whose heading sways back and forth (+-0.1 rad) as it goes: the summed steps reach look_deg early;
+/// with look_net the turn ends on the net change from its start.
+#[test]
+fn test_look_net_ends_the_turn_on_the_net_heading_change() {
+    use navette_runtime::slam::RelocLook;
+    let tmp = tmp_dir("look-net");
+    let turn = |net: bool| {
+        let mut cfg = slam_cfg(&tmp);
+        cfg.slam.look_deg = 180.0;
+        cfg.slam.look_net = net;
+        let relocalising = Arc::new(AtomicBool::new(false));
+        let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sh: Arc<Mutex<Box<dyn Slam>>> =
+            Arc::new(Mutex::new(Box::new(LookShadow::new(&relocalising, &calls, None))));
+        let nav = FakeNavigator::new(true, 0.1, 0.0);
+        let mut look = RelocLook::new(Box::new(nav), sh, &cfg.slam, Box::new(|| true), false);
+        let scan = seq().scan(0);
+        let th = |k: usize| 0.3 + 0.03 * k as f64 + 0.1 * (0.8 * k as f64).sin();
+        let mut k = 0;
+        while !look.done {
+            look.step(
+                k as f64 * 0.1,
+                0.1,
+                [0.0, 0.0, th(k)],
+                &scan,
+                0.3,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            );
+            k += 1;
+            assert!(k < 1000, "never ends");
+        }
+        assert_eq!(*calls.lock().unwrap(), ["begin [0.0, 0.0, 0.3]", "end"]);
+        th(k - 1) - th(0) // the net turn
+    };
+    let summed = turn(false);
+    assert!(summed < 0.7 * std::f64::consts::PI, "the sway counted: {summed}");
+    let net = turn(true);
+    assert!(
+        (std::f64::consts::PI..std::f64::consts::PI + 0.2).contains(&net),
+        "{net}"
+    );
+}
+
+/// RelocLook with look_sweeps 3 after the START sweep, the loop's part played here: a sweep not accepted is
+/// followed by a turn (resuming the look, not ending it), then a head sweep asked of the loop, whose end
+/// relocalises; after the third not accepted it gives up (2 turns); accepted, it stops there.
+fn reloc_look_sweeps(accept_on: Option<usize>) -> (Vec<String>, usize, f64, usize) {
+    use navette_runtime::slam::RelocLook;
+    let tmp = tmp_dir("look-sweeps");
+    let mut cfg = slam_cfg(&tmp);
+    cfg.slam.look_deg = 120.0;
+    cfg.slam.look_net = true;
+    cfg.slam.look_sweeps = 3;
+    let relocalising = Arc::new(AtomicBool::new(false));
+    let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+    let shadow = LookShadow::new(&relocalising, &calls, Some(false));
+    let needs = shadow.needs.clone();
+    let sh: Arc<Mutex<Box<dyn Slam>>> = Arc::new(Mutex::new(Box::new(shadow)));
+    // the START sweep (the loop's): begun, ended, not accepted
+    sh.lock().unwrap().begin_look([0.0; 3]);
+    sh.lock().unwrap().request_end_look();
+    let nav = FakeNavigator::new(true, 0.1, 0.0);
+    let mut look =
+        RelocLook::new(Box::new(nav), sh.clone(), &cfg.slam, Box::new(|| true), false).after_sweep();
+    let scan = seq().scan(0);
+    let (mut th, mut k, mut asked) = (0.0, 0, 0);
+    while !look.done {
+        if look.take_reloc_sweep() {
+            // the loop's sweep: its views join the open look, its end relocalises
+            asked += 1;
+            let mut s = sh.lock().unwrap();
+            s.sweep_views();
+            s.request_end_look();
+            if accept_on == Some(look.sweeps() + 1) {
+                needs.store(false, Ordering::SeqCst);
+            }
+            drop(s);
+            look.end_reloc_sweep();
+            continue;
+        }
+        let out = look.step(
+            k as f64 * 0.1,
+            0.1,
+            [0.0, 0.0, th],
+            &scan,
+            0.3,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        );
+        if look.done {
+            break; // the navigator's step: it drives on
+        }
+        assert!(out.v == 0.0 && out.state == "RELOC");
+        th += 0.04 * out.w.signum();
+        k += 1;
+        assert!(k < 10_000, "never ends");
+    }
+    let calls = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|c| c.split(' ').next().unwrap().to_owned())
+        .collect();
+    (calls, look.sweeps(), th, asked)
+}
+
+#[test]
+fn test_look_sweeps_sweeps_turns_and_gives_up_after_the_last() {
+    let (calls, sweeps, th, asked) = reloc_look_sweeps(None);
+    assert_eq!(calls, ["begin", "end", "resume", "end", "resume", "end"]);
+    assert_eq!((sweeps, asked), (3, 2)); // 3 sweeps (the START's and 2 asked), 2 turns
+    assert!((th - 240f64.to_radians()).abs() < 0.15, "{th}"); // 2 x 120 deg (a step of 0.04 over each)
+}
+
+#[test]
+fn test_look_sweeps_stops_after_the_sweep_that_is_accepted() {
+    let (calls, sweeps, th, asked) = reloc_look_sweeps(Some(2));
+    assert_eq!(calls, ["begin", "end", "resume", "end"]);
+    assert_eq!((sweeps, asked), (2, 1));
+    assert!((th - 120f64.to_radians()).abs() < 0.1, "{th}"); // one turn
+}
+
+/// The loop with look_sweeps 3, nothing accepted: the START sweep, then twice a turn of look_deg and a head
+/// sweep (the survey's, waiting to be still), each sweep's end relocalising; then it gives up (and the
+/// relocalise mode stops).
+#[test]
+fn test_the_loop_sweeps_turns_and_sweeps_with_look_sweeps() {
+    let (calls, turned, sweeps) = sweep_reloc_run("loop-sweeps-3", false, |cfg| {
+        cfg.slam.look_deg = 60.0;
+        cfg.slam.look_net = true;
+        cfg.slam.look_sweeps = 3;
+    });
+    assert_eq!(calls, ["begin", "end", "resume", "end", "resume", "end"]);
+    assert_eq!(sweeps, 3);
+    assert!(
+        (turned - 120f64.to_radians()).abs() < 15f64.to_radians(),
+        "turned {turned}"
+    );
 }
 
 #[test]
