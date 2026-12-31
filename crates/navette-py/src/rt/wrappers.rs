@@ -653,6 +653,9 @@ impl Nav for CoreNav {
     fn request_look(&mut self) {
         self.with(Nav::request_look)
     }
+    fn ban_target(&mut self, t: f64) {
+        self.with(|n| Nav::ban_target(n, t))
+    }
     fn with_grid(&self, f: &mut dyn FnMut(Option<&OccupancyGrid>)) {
         Python::attach(|py| {
             let n = self.obj.bind(py).borrow();

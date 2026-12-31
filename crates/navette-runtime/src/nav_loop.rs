@@ -43,7 +43,7 @@ use serde_json::{json, Value};
 use crate::clock;
 use crate::config::Config;
 use crate::controller::{self as ctl, CommandRecord, Controller, ControllerParams, CtrlState, Log};
-use crate::glance::{Glance, GlanceFrame, NoPath};
+use crate::glance::{Glance, GlanceFrame, NoPath, NoWayBan};
 use crate::interfaces::{self as itf, Camera, Mat4, Odometry, Robot};
 use crate::keyframes::KeyframeSelector;
 use crate::localization::OdometryLocalization;
@@ -185,6 +185,9 @@ pub trait Nav: Send {
         false
     }
     fn request_look(&mut self) {}
+    /// `[explore] blocked_ban_n`: ban the planner's current target at t (the navigator's clock). A navigator
+    /// without a planner ignores it.
+    fn ban_target(&mut self, _t: f64) {}
     /// The map (None: a test double without one).
     fn grid(&self) -> Option<&OccupancyGrid> {
         None
@@ -320,6 +323,9 @@ impl Nav for Navigator {
     }
     fn request_look(&mut self) {
         Navigator::request_look(self)
+    }
+    fn ban_target(&mut self, t: f64) {
+        Navigator::ban_target(self, t)
     }
     fn grid(&self) -> Option<&OccupancyGrid> {
         Some(Navigator::grid(self))
@@ -1599,6 +1605,7 @@ pub fn run(
             .as_ref()
             .filter(|h| h.glances() && h.glances_without_path())
             .map(|_| NoPath::default());
+        let mut no_way_ban = NoWayBan::new(cfg.explore.blocked_ban_n as u32);
         let mut glance_from: Option<f64> = None;
         // zero velocity while the head glances
         let hold = NavOut::new(0.0, 0.0, 0.0, 0.0, "GLANCE", false);
@@ -2153,10 +2160,18 @@ pub fn run(
             {
                 if ctrl.state() != CtrlState::Driving {
                     *np = NoPath::default();
+                    no_way_ban.reset();
                 } else if np.update(t - paused, &out.state, out.v_req, out.w_req)
                     && gl.begin(head.as_mut(), t, pose, false)
                 {
                     log("no way forward: a look down");
+                    if no_way_ban.record(nav.target()) {
+                        nav.ban_target(t - paused);
+                        log(&format!(
+                            "no way forward {} times toward the same target: banned",
+                            cfg.explore.blocked_ban_n
+                        ));
+                    }
                     glance_from = Some(t);
                     *np = NoPath::default();
                 }

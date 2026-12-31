@@ -45,6 +45,49 @@ impl NoPath {
     }
 }
 
+/// A look down without a path ([`NoPath`]) toward a target within this distance (m) of the first one's counts
+/// for the same place: a frontier target moves a little with each new view.
+pub const NO_WAY_SAME_M: f64 = 0.5;
+
+/// `[explore] blocked_ban_n`: the planner's target is banned once the explorer found no way forward toward the
+/// same place (within [`NO_WAY_SAME_M`]) `n` times (0: never). Microduck, 2026-12-31: frontier targets at a dog
+/// bed's rim, which the map held as reachable and the scan as an obstacle, brought four looks down in a minute.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoWayBan {
+    n: u32,
+    /// The place of the looks counted, and how many.
+    place: Option<[f64; 2]>,
+    count: u32,
+}
+
+impl NoWayBan {
+    pub fn new(n: u32) -> Self {
+        Self { n, ..Self::default() }
+    }
+
+    /// A look down without a path, the planner's target `target` (None: no target, not counted). True: ban it
+    /// (the count starts again).
+    pub fn record(&mut self, target: Option<[f64; 2]>) -> bool {
+        let Some(q) = target.filter(|_| self.n > 0) else {
+            return false;
+        };
+        match self.place {
+            Some(p) if (q[0] - p[0]).hypot(q[1] - p[1]) < NO_WAY_SAME_M => self.count += 1,
+            _ => (self.place, self.count) = (Some(q), 1),
+        }
+        if self.count < self.n {
+            return false;
+        }
+        (self.place, self.count) = (None, 0);
+        true
+    }
+
+    /// Forget the looks counted (the controller left DRIVING).
+    pub fn reset(&mut self) {
+        (self.place, self.count) = (None, 0);
+    }
+}
+
 /// Head glance down at the camera's blind zone, robot holding still: head down, settle, n_frames frames
 /// into the map (Navigator observe), head back, settle. See glance.py.
 #[derive(Clone, Debug)]

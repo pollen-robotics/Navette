@@ -28,7 +28,7 @@ use navette_core::occupancy_grid::{OccupancyGrid, OccupancyGridParams};
 use navette_core::scan::Scan;
 use navette_runtime::config::{self, Config};
 use navette_runtime::controller::{Controller, CtrlState};
-use navette_runtime::glance::{Glance, GlanceFrame, NoPath};
+use navette_runtime::glance::{Glance, GlanceFrame, NoPath, NoWayBan};
 use navette_runtime::interfaces::{Head, ImuSample, Mat4, Odometry, IDENTITY4};
 use navette_runtime::localization::OdometryLocalization;
 use navette_runtime::nav_loop::{self, Nav, NavOut, RunArgs};
@@ -239,6 +239,24 @@ fn test_no_path_is_a_second_of_drive_without_a_command() {
         );
         assert!(n.update(12.3, "DRIVE", 0.0, 0.0));
     }
+}
+
+/// blocked_ban_n: n looks down without a path toward the same place (a target moving less than 0.5 m) ban it;
+/// another place starts the count again; 0 never bans.
+#[test]
+fn test_no_way_ban_counts_the_looks_toward_the_same_place() {
+    let mut b = NoWayBan::new(2);
+    assert!(!b.record(None)); // no target: not counted
+    assert!(!b.record(Some([1.0, 0.0])));
+    assert!(b.record(Some([1.3, 0.2]))); // the same place: the second look bans it
+    assert!(!b.record(Some([1.3, 0.2]))); // counted afresh after a ban
+    assert!(!b.record(Some([3.0, 0.0]))); // another place: counted afresh
+    assert!(b.record(Some([3.1, 0.0])));
+    assert!(!b.record(Some([0.0, 0.0])));
+    b.reset();
+    assert!(!b.record(Some([0.0, 0.0])));
+    let mut off = NoWayBan::new(0);
+    assert!((0..5).all(|_| !off.record(Some([1.0, 0.0]))));
 }
 
 // ------------------------------------------------------------------ geometry and pose
@@ -582,6 +600,8 @@ struct Opts {
     stop_m: f64,
     /// no way forward until this many frames were observed ([`Boxed`])
     boxed_until: usize,
+    /// the planner's target of the [`Boxed`] navigator, whose ban lifts its block
+    boxed_target: Option<Point2>,
     /// Python: monkeypatch.setattr(loop, "IDLE_SAVE_S", ...)
     idle_save_s: f64,
     /// Python: monkeypatch.setattr(FakeRobot, "__init__", ...): changes the fake robot before the loop starts
@@ -598,16 +618,19 @@ impl Default for Opts {
             v: 0.1,
             stop_m: 0.6,
             boxed_until: 0,
+            boxed_target: None,
             idle_save_s: nav_loop::IDLE_SAVE_S,
             patch: None,
         }
     }
 }
 
-/// A FakeNavigator as an explorer that finds no way forward until `until` frames were observed.
+/// A FakeNavigator as an explorer that finds no way forward until `until` frames were observed, or until its
+/// `target` (if any) is banned.
 struct Boxed {
     nav: FakeNavigator,
     until: usize,
+    target: Option<Point2>,
 }
 
 impl Nav for Boxed {
@@ -640,6 +663,14 @@ impl Nav for Boxed {
     }
     fn frontier(&self) -> Option<&[Point2]> {
         self.nav.frontier()
+    }
+    fn target(&self) -> Option<Point2> {
+        self.target
+    }
+    fn ban_target(&mut self, _t: f64) {
+        if self.target.take().is_some() {
+            self.until = 0; // the way to another target is free
+        }
     }
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -687,12 +718,12 @@ impl Run {
         );
         let cfg = o.cfg.unwrap_or_else(fake_config);
         let (v, stop_m, dry_run, idle_save_s) = (o.v, o.stop_m, o.dry_run, o.idle_save_s);
-        let until = o.boxed_until;
+        let (until, target) = (o.boxed_until, o.boxed_target);
         let thread = thread::spawn(move || {
             let make_navigator = Box::new(move |odometry: bool, _behaviour: &str| {
                 let nav = FakeNavigator::new(odometry, v, stop_m);
                 navs2.lock().unwrap().push(nav.record.clone());
-                Box::new(Boxed { nav, until }) as Box<dyn Nav>
+                Box::new(Boxed { nav, until, target }) as Box<dyn Nav>
             });
             let args = RunArgs {
                 dry_run,
@@ -1180,5 +1211,47 @@ fn test_loop_glances_without_a_path_only_for_a_head_that_asks() {
             .iter()
             .filter(|s| s["state"] == "GLANCE")
             .all(|s| f(s, "v") == 0.0 && f(s, "w") == 0.0));
+    }
+}
+
+/// [explore] blocked_ban_n: the planner's target is banned once the explorer found no way forward toward it that
+/// many times (here once); off (the default), the block stays.
+#[test]
+fn test_loop_bans_the_target_after_blocked_ban_n_looks_without_a_path() {
+    for n in [1, 0] {
+        let head = TestHead {
+            move_s: 0.5,
+            no_path: true,
+            ..TestHead::new(true)
+        };
+        let mut cfg = fake_config();
+        cfg.glance.cooldown_s = 0.2;
+        cfg.explore.blocked_ban_n = n;
+        let world = FakeWorld::realtime(None, None, (0.0, 0.0, 0.0));
+        let r = Run::new(
+            &tmp_dir(&format!("blocked-ban-{n}")),
+            &world,
+            Opts {
+                cfg: Some(cfg),
+                head: Some(head.clone()),
+                boxed_until: usize::MAX, // blocked until the target is banned
+                boxed_target: Some([1.0, 0.0]),
+                ..Default::default()
+            },
+        );
+        r.ctrl().start();
+        if n == 1 {
+            r.wait(|| world.v() > 0.0, "driving once the target is banned", 10.0);
+            assert!(r.logs().iter().any(|m| m.contains("no way forward 1 times")));
+        } else {
+            r.wait(
+                || r.logs().iter().any(|m| m.contains("no way forward")),
+                "a look down",
+                10.0,
+            );
+            thread::sleep(Duration::from_secs(1));
+            assert!(world.v() == 0.0 && !r.logs().iter().any(|m| m.contains("banned")));
+        }
+        r.end();
     }
 }

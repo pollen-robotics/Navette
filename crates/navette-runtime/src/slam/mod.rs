@@ -291,6 +291,9 @@ impl Nav for RelocLook {
     fn request_look(&mut self) {
         self.nav.request_look()
     }
+    fn ban_target(&mut self, t: f64) {
+        self.nav.ban_target(t)
+    }
     fn grid(&self) -> Option<&OccupancyGrid> {
         self.nav.grid()
     }

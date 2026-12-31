@@ -281,6 +281,9 @@ robots that run it without Python. Each is off unless a robot's config asks for 
 - **`[explore] reachable_only`** (optional, default false, `FrontierParams::reachable_only`): only frontiers
   reached through known-free space count, not across the blind disk's unknown cells (microduck, 2026-12-31: the
   carpet inside a dog bed's rim, bordered by unknown, held the explorer a minute at the rim).
+- **`[explore] blocked_ban_n`** (optional, default 0 = off, `glance::NoWayBan`): the planner's target is banned
+  once the explorer found no way forward (a look down without a path) toward the same place (within 0.5 m) that
+  many times (microduck, 2026-12-31: targets at a dog bed's rim, four looks down in a minute).
 - **`[perception] pitch_check`, `pitch_check_deg`** (optional, default true / 6, `pitch_check.rs`): the step
   check on or off and its threshold above the driving baseline; a swaying gait needs it higher (microduck,
   2026-12-30: 6 deg fired 6-7 times in 3 minutes on flat tiles, each strip costly and a look).

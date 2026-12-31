@@ -145,6 +145,28 @@ fn test_explore_reachable_only_is_optional_and_reaches_the_planner() {
 }
 
 #[test]
+fn test_explore_blocked_ban_n_is_optional_and_checked() {
+    // absent (the reference robot): 0 (off), as before, and left out of meta.json's dict as Python's
+    let cfg = config::load(robot_toml()).unwrap();
+    assert_eq!(cfg.explore.blocked_ban_n, 0);
+    assert!(cfg.as_dict()["explore"].get("blocked_ban_n").is_none());
+    // given: in the config and in the dict
+    let text = std::fs::read_to_string(robot_toml()).unwrap();
+    let text = text.replacen("[explore]\n", "[explore]\nblocked_ban_n = 2\n", 1);
+    let cfg = config::parse(&text, robot_toml()).unwrap();
+    assert_eq!(cfg.explore.blocked_ban_n, 2);
+    assert_eq!(cfg.as_dict()["explore"]["blocked_ban_n"], 2);
+    // checked: an int >= 0
+    for bad in ["-1", "2.0"] {
+        let t = text.replace("blocked_ban_n = 2", &format!("blocked_ban_n = {bad}"));
+        assert!(config::parse(&t, robot_toml())
+            .unwrap_err()
+            .0
+            .contains("blocked_ban_n"));
+    }
+}
+
+#[test]
 fn test_slam_still_only_and_spin_deg_are_optional_and_checked() {
     // absent (the reference robot): every frame and 180 deg, as before, and left out of meta.json's dict
     let cfg = config::load(robot_toml()).unwrap();

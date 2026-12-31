@@ -113,7 +113,7 @@ section!(PyCameraCfg, CameraCfg, "CameraCfg", [body_z: f64, blind_m: f64]);
 section!(PyExplore, Explore, "Explore", [v_set: Tup, near_known: bool, spin_flip_deg: f64,
     spin_lead_s: f64, spin_accel: f64, spin_w_min: f64, blocked_s: f64, blocked_progress: bool, progress_m: f64,
     progress_deg: f64, recover_replan: bool, recover_hold_s: f64, look360_m: f64, look_again_m: f64]
-    + { target_timeout_s: 30.0, reachable_only: false });
+    + { target_timeout_s: 30.0, reachable_only: false, blocked_ban_n: 0 });
 section!(PyBehaviour, Behaviour, "Behaviour", [default: String, forward_v: f64, resume_n: i64,
     resume_margin: f64]);
 section!(PyTeleop, Teleop, "Teleop", [timeout_s: f64]);

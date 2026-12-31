@@ -362,6 +362,14 @@ impl Navigator {
         self.explore.request_look();
     }
 
+    /// Ban the exploration's current target at time `t` (s) as a block on it does ([`FrontierPlanner::ban`]):
+    /// the runtime found no way forward toward it too often.
+    ///
+    /// [`FrontierPlanner::ban`]: crate::exploration::frontier::FrontierPlanner::ban
+    pub fn ban_target(&mut self, t: f64) {
+        self.explore.goals.planner.ban(t);
+    }
+
     /// Go to a pose instead of exploring (the exploration behaviour only): `goal` = ((x, y) fixed frame,
     /// heading rad), None: explore. The planner plans to it ([`FrontierPlanner::set_goal`]: unknown cells
     /// traversable, the grid's prior walls a cost where not seen free); at the goal the robot turns to its heading, then
