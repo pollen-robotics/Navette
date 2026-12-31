@@ -2343,6 +2343,55 @@ fn test_look_net_ends_the_turn_on_the_net_heading_change() {
     );
 }
 
+/// look_net: a robot that cannot turn (its heading stuck, or rocking in place) ends the turn on the cap, within
+/// LOOK_CAP_TIME x look_deg / look_w, logged, and relocalises as at a turn's end.
+#[test]
+fn test_look_net_caps_a_turn_that_does_not_turn() {
+    use navette_runtime::slam::{RelocLook, LOOK_CAP_TIME};
+    let tmp = tmp_dir("look-net-cap");
+    let mut cfg = slam_cfg(&tmp);
+    cfg.slam.look_deg = 120.0;
+    cfg.slam.look_net = true;
+    let limit_s = LOOK_CAP_TIME * 120f64.to_radians() / cfg.slam.look_w;
+    for (name, th) in [
+        ("stuck", (|_: usize| 0.3) as fn(usize) -> f64),
+        ("rocking", |k: usize| 0.3 + 0.2 * (0.8 * k as f64).sin()),
+    ] {
+        let relocalising = Arc::new(AtomicBool::new(false));
+        let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sh: Arc<Mutex<Box<dyn Slam>>> =
+            Arc::new(Mutex::new(Box::new(LookShadow::new(&relocalising, &calls, None))));
+        let (logs, log) = logger();
+        let nav = FakeNavigator::new(true, 0.1, 0.0);
+        let mut look = RelocLook::new(Box::new(nav), sh, &cfg.slam, Box::new(|| true), false).with_log(log);
+        let scan = seq().scan(0);
+        let mut k = 0;
+        while !look.done {
+            look.step(
+                10.0 + k as f64 * 0.1,
+                0.1,
+                [0.0, 0.0, th(k)],
+                &scan,
+                0.3,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            );
+            k += 1;
+            assert!(k < 10_000, "{name}: never ends");
+        }
+        assert!((k - 1) as f64 * 0.1 <= limit_s + 0.1 + 1e-9, "{name}: {k} frames");
+        assert_eq!(*calls.lock().unwrap(), ["begin [0.0, 0.0, 0.3]", "end"], "{name}");
+        let logs = logs.lock().unwrap();
+        assert_eq!(
+            logs.iter().filter(|l| l.contains("turn capped")).count(),
+            1,
+            "{name}: {logs:?}"
+        );
+    }
+}
+
 /// RelocLook with look_sweeps 3 after the START sweep, the loop's part played here: a sweep not accepted is
 /// followed by a turn (resuming the look, not ending it), then a head sweep asked of the loop, whose end
 /// relocalises; after the third not accepted it gives up (2 turns); accepted, it stops there.

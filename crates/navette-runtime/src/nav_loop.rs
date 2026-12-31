@@ -1781,7 +1781,8 @@ pub fn run(
                             &cfg.slam,
                             Box::new(move || c.state() == CtrlState::Driving),
                             mode == "relocalise",
-                        );
+                        )
+                        .with_log(log.clone());
                         // [slam] reloc_look = "sweep": the START survey's head sweep first, the turn if needed
                         nav = if cfg.slam.reloc_look == "sweep" && survey_pending {
                             sweep_look = SweepLook::Pending;

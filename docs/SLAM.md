@@ -364,7 +364,7 @@ With it (Rust runtime only, optional, each absent = as above): `sweep_view_deg` 
 much of camera heading from its first frame, its ends included, none within half of it of a view of the same sweep
 (`slam::SweepViews`; the duck's START sweep of 2026-12-31 gave 5 views in 3 directions, none near +-60 deg);
 `look_net` (false) ends RelocLook's turn on the net heading change, not the summed steps that a sway inflates (222
-deg summed for 142 net); `look_sweeps` N (0) sweeps, turns look_deg, waits to be still and sweeps again, up to N
+deg summed for 142 net), capped at 2 x look_deg summed or 3 x look_deg / look_w seconds (logged); `look_sweeps` N (0) sweeps, turns look_deg, waits to be still and sweeps again, up to N
 sweeps (N - 1 turns), each sweep's end relocalising all the look's views so far, then gives up as after a failed
 turn (needs reloc_look = "sweep").
 

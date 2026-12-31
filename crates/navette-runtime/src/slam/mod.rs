@@ -32,6 +32,7 @@ use navette_core::occupancy_grid::OccupancyGrid;
 use navette_core::scan::Scan;
 
 use crate::config::Slam as SlamCfg;
+use crate::controller::Log;
 use crate::interfaces::ImuSample;
 use crate::nav_loop::{Nav, NavOut};
 use crate::numpy::{cos_sin, py_mod};
@@ -239,7 +240,9 @@ impl<T: Clone> SweepViews<T> {
 /// while driving), as after a failed turn.
 ///
 /// `[slam] look_net`: the turn ends on the net heading change from its start (unwrapped) instead of the summed
-/// |heading steps|, which a swaying gait inflates.
+/// |heading steps|, which a swaying gait inflates; capped so that a robot that cannot turn does not turn for
+/// ever: also at summed steps of LOOK_CAP_SUM x look_deg or after LOOK_CAP_TIME x look_deg / look_w seconds
+/// (logged), then as at its end.
 pub struct RelocLook {
     pub nav: Box<dyn Nav>,
     shadow: SharedSlam,
@@ -249,6 +252,9 @@ pub struct RelocLook {
     turned: f64,
     net: f64,
     last_h: Option<f64>,
+    /// `[slam] look_net`: when the current turn began (its cap in time)
+    t_turn: f64,
+    log: Option<Log>,
     pub done: bool,
     then_stop: bool,
     /// The sweep's relocalisation: None without one; Some(false) until its result is known; Some(true) after.
@@ -258,6 +264,12 @@ pub struct RelocLook {
     /// `[slam] look_sweeps`: a head sweep asked of the loop.
     sweep: SweepAsk,
 }
+
+/// `[slam] look_net`: the turn also ends at summed |heading steps| of this many look_deg (a sway summed 1.56 x
+/// the net on the Microduck, 2026-12-31) ...
+pub const LOOK_CAP_SUM: f64 = 2.0;
+/// ... or after this many times look_deg / look_w (s): a robot that cannot turn.
+pub const LOOK_CAP_TIME: f64 = 3.0;
 
 /// A RelocLook's head sweep asked of the loop (`[slam] look_sweeps`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,6 +297,8 @@ impl RelocLook {
             turned: 0.0,
             net: 0.0,
             last_h: None,
+            t_turn: 0.0,
+            log: None,
             done: false,
             then_stop,
             sweep_checked: None,
@@ -298,6 +312,12 @@ impl RelocLook {
     pub fn after_sweep(mut self) -> Self {
         self.sweep_checked = Some(false);
         self.swept = 1;
+        self
+    }
+
+    /// Where a capped turn is logged (`[slam] look_net`).
+    pub fn with_log(mut self, log: Log) -> Self {
+        self.log = Some(log);
         self
     }
 
@@ -381,6 +401,7 @@ impl Nav for RelocLook {
                 } else {
                     sh.begin_look(pose);
                 }
+                self.t_turn = t;
                 pose[2]
             }
         };
@@ -390,12 +411,28 @@ impl Nav for RelocLook {
         self.last_h = Some(pose[2]);
         self.nav.observe(t, pose, scan, cam_h);
         // [slam] look_net: the net change from the turn's start, which a sway back and forth does not inflate
+        let look = self.cfg.look_deg.to_radians();
         let turned = if self.cfg.look_net {
-            self.net.abs()
+            // capped: summed steps of LOOK_CAP_SUM x look_deg, or LOOK_CAP_TIME x its time at look_w
+            let limit_s = LOOK_CAP_TIME * look / self.cfg.look_w;
+            if self.net.abs() < look && (self.turned >= LOOK_CAP_SUM * look || t - self.t_turn >= limit_s) {
+                if let Some(log) = &self.log {
+                    log(&format!(
+                        "relocalisation turn capped: {:.0} deg net, {:.0} summed, in {:.1} s (look_deg {:.0})",
+                        self.net.abs().to_degrees(),
+                        self.turned.to_degrees(),
+                        t - self.t_turn,
+                        self.cfg.look_deg
+                    ));
+                }
+                look
+            } else {
+                self.net.abs()
+            }
         } else {
             self.turned
         };
-        if turned >= self.cfg.look_deg.to_radians() {
+        if turned >= look {
             if self.cfg.look_sweeps > 0 {
                 // [slam] look_sweeps: the turn is over, a head sweep next (the look stays open: the sweep's
                 // views join it; the loop ends it with the sweep, its result decides)
