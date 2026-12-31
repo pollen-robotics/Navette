@@ -285,9 +285,10 @@ robots that run it without Python. Each is off unless a robot's config asks for 
   once the explorer found no way forward (a look down without a path) toward the same place (within 0.5 m) that
   many times (microduck, 2026-12-31: targets at a dog bed's rim, four looks down in a minute).
 - **`[explore] slow_m`** (optional, default 0 = off, `ExploreParams::slow_m`): the arc controller scales the
-  chosen arc down (same curvature) from its speed with the nearest obstacle ahead at `slow_m` to the slowest of
-  `v_set` at the clearance; never faster, the collision monitor unchanged (microduck, 2026-12-31: full 0.3 m/s up
-  to a dog bed's rim).
+  chosen arc down (same curvature) from its speed with an obstacle in the arc's path (within the clearance of the
+  arc, ahead, up to `slow_m` along it) at `slow_m` to the slowest of `v_set` at the clearance; never faster, the
+  collision monitor unchanged (microduck, 2026-12-31: full 0.3 m/s up to a dog bed's rim; walls beside a 0.7 m
+  passage do not count).
 - **`[perception] pitch_check`, `pitch_check_deg`** (optional, default true / 6, `pitch_check.rs`): the step
   check on or off and its threshold above the driving baseline; a swaying gait needs it higher (microduck,
   2026-12-30: 6 deg fired 6-7 times in 3 minutes on flat tiles, each strip costly and a look).

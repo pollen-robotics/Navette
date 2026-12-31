@@ -113,9 +113,9 @@ pub struct Explore {
     /// toward the same place this many times (`glance::NoWayBan`; 0: never). Microduck, 2026-12-31: targets at
     /// a dog bed's rim brought four looks down in a minute. Optional, Rust runtime only: absent = 0, as before.
     pub blocked_ban_n: i64,
-    /// m, the arc controller slows down within this of an obstacle ahead (`ExploreParams::slow_m`; 0: off).
-    /// Microduck, 2026-12-31: it drove at its full 0.3 m/s up to a dog bed's rim. Optional, Rust runtime only:
-    /// absent = 0, as before.
+    /// m, the arc controller slows down within this of an obstacle in the chosen arc's path (within the
+    /// clearance of the arc, ahead; `ExploreParams::slow_m`; 0: off). Microduck, 2026-12-31: it drove at its
+    /// full 0.3 m/s up to a dog bed's rim. Optional, Rust runtime only: absent = 0, as before.
     pub slow_m: f64,
 }
 

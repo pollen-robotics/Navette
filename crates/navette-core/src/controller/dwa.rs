@@ -118,12 +118,15 @@ pub struct ExploreParams {
     /// only clears cells seen free again, which needs the robot to look at them again (see
     /// [`crate::exploration::frontier::FrontierPlanner::plan`]).
     pub look_again_m: f64,
-    /// Slow down near obstacles (m from the robot's centre; 0: off, the prototype). The chosen arc's (v, w)
-    /// is scaled down, its curvature kept, so that v goes from itself with the nearest obstacle ahead (a
-    /// boundary point in view or a map obstacle, in front of the robot's centre) at slow_m or farther, down to
-    /// the slowest of v_set at the clearance (radius + margin). Never faster than the chosen arc, which already
-    /// passed the stopping check; the collision monitor still checks what is sent. Microduck, 2026-12-31: it
-    /// drove at its full 0.3 m/s to within 0-6 cm of a dog bed's rim, the arcs only stopping it there.
+    /// Slow down near obstacles in the path (m; 0: off, the prototype). Only what the chosen arc would sweep
+    /// counts: a boundary point in view or a map obstacle, in front of the robot's centre, within the clearance
+    /// (radius + margin) of the arc, up to slow_m along it. The chosen arc's (v, w) is scaled down, its
+    /// curvature kept, so that v goes from itself with that obstacle at slow_m or farther (its free arc length
+    /// plus the clearance), down to the slowest of v_set at the clearance. Never faster than the chosen arc,
+    /// which already passed the stopping check; the collision monitor still checks what is sent. Microduck,
+    /// 2026-12-31: it drove at its full 0.3 m/s to within 0-6 cm of a dog bed's rim, the arcs only stopping it
+    /// there; and the nearest obstacle in any direction ahead slowed it to 0.18-0.24 m/s between the walls of a
+    /// 0.7 m passage with nothing ahead.
     pub slow_m: f64,
 }
 
@@ -489,13 +492,19 @@ impl ArcController {
         self.turn = None; // not turning in place
         let (v, w) = best.unwrap_or((0.0, 0.0));
         if p.slow_m > 0.0 && v > 0.0 {
-            // the nearest obstacle ahead: points in view (not the unseen sectors' placeholders) or from the map
-            let near = pts
+            // the obstacles in the path: points in view (not the unseen sectors' placeholders) or from the map,
+            // ahead of the centre, that the chosen arc's corridor (its clearance) reaches within slow_m along it.
+            // A wall beside a narrow passage is not one: its distance alone slowed the microduck with nothing
+            // ahead (2026-12-31)
+            let ahead: Vec<Point2> = pts
                 .iter()
                 .enumerate()
                 .filter(|&(k, q)| in_view.get(k) != Some(&false) && q[0] > 0.0)
-                .map(|(_, q)| q[0].hypot(q[1]))
-                .fold(f64::INFINITY, f64::min);
+                .map(|(_, &q)| q)
+                .collect();
+            // the free arc length plus the clearance: the obstacle's distance from the centre, as slow_factor
+            // takes it (straight ahead: within one sampling step)
+            let near = free_arc_lengths(&ahead, &[w / v], s, p.slow_m)[0] + s.clearance();
             let k = slow_factor(v, near, p, s);
             return (v * k, w * k);
         }
@@ -503,8 +512,8 @@ impl ArcController {
     }
 }
 
-/// slow_m: the factor (<= 1) on the chosen arc's (v, w) with the nearest obstacle ahead at `near` (m from the
-/// centre): v from itself at slow_m (or farther) linearly down to the slowest of v_set at the clearance (never
+/// slow_m: the factor (<= 1) on the chosen arc's (v, w) with the obstacle in its path at `near` (m from the
+/// centre, along the arc): v from itself at slow_m (or farther) linearly down to the slowest of v_set at the clearance (never
 /// up: a v already below it is kept).
 fn slow_factor(v: f64, near: f64, p: &ExploreParams, s: &SafetyParams) -> f64 {
     let floor = p.v_set.iter().copied().fold(f64::INFINITY, f64::min).min(v);
@@ -661,12 +670,16 @@ mod tests {
         // open floor: the out-of-view sectors' boundary (unseen_m, 0.35 m) is no obstacle, full speed
         assert_eq!(step(slow.clone(), 0.0, &open(), 0.3).0, (0.3, 0.0));
         // a wall 0.8 m ahead: the same arc, slower. v from 0.3 at slow_m (1.0) to 0.1 (the slowest of v_set) at
-        // the clearance (0.18): 0.1 + 0.2 x (0.8 - 0.18) / (1.0 - 0.18)
+        // the clearance (0.18): 0.1 + 0.2 x (0.8 - 0.18) / (1.0 - 0.18), the distance measured along the arc
+        // (its free length plus the clearance: within one 0.02 m step)
         let wall = |d: f64| scan(move |b| if b.abs() < 10.0 { d } else { f64::INFINITY }, 38.0, 0.4);
         let (off, _) = step(ExploreParams::default(), 0.0, &wall(0.8), 0.3);
         let (on, _) = step(slow.clone(), 0.0, &wall(0.8), 0.3);
         assert_eq!(off.0, 0.3);
-        assert!((on.0 - (0.1 + 0.2 * 0.62 / 0.82)).abs() < 1e-12, "{on:?}");
+        assert!(
+            (on.0 - (0.1 + 0.2 * 0.62 / 0.82)).abs() < 0.2 * 0.02 / 0.82 + 1e-12,
+            "{on:?}"
+        );
         assert!(
             (on.1 * off.0 - off.1 * on.0).abs() < 1e-12,
             "same curvature: {on:?} {off:?}"
@@ -681,6 +694,42 @@ mod tests {
             );
             assert!(on.1.abs() <= off.1.abs(), "{d}: {on:?} {off:?}");
         }
+    }
+
+    /// slow_m counts only what the chosen arc sweeps: walls beside a straight path (a 0.7 m passage, 0.31 m
+    /// left and 0.40 m right, as the microduck's of 2026-12-31) do not slow it; an obstacle on the path does.
+    #[test]
+    fn slow_m_counts_only_obstacles_in_the_arcs_corridor() {
+        let slow = ExploreParams {
+            slow_m: 1.0,
+            ..Default::default()
+        };
+        // a sector's ray at bearing b (deg, + left) meets the left wall at 0.31 / sin(b), the right at 0.40 / sin(-b)
+        let passage = scan(
+            |b: f64| {
+                let s = b.to_radians().sin();
+                match s {
+                    s if s > 0.0 => 0.31 / s,
+                    s if s < 0.0 => 0.40 / -s,
+                    _ => f64::INFINITY,
+                }
+            },
+            38.0,
+            0.4,
+        );
+        let (off, _) = step(ExploreParams::default(), 0.0, &passage, 0.3);
+        let (on, _) = step(slow.clone(), 0.0, &passage, 0.3);
+        assert_eq!(off, (0.3, 0.0), "the straight arc down the passage");
+        assert_eq!(on, off, "walls beside the path: full speed");
+        // something on the path 0.3 m ahead: slower than without slow_m, its curvature kept
+        let block = scan(|b| if b.abs() < 10.0 { 0.3 } else { f64::INFINITY }, 38.0, 0.4);
+        let (off, _) = step(ExploreParams::default(), 0.0, &block, 0.3);
+        let (on, _) = step(slow, 0.0, &block, 0.3);
+        assert!(off.0 > 0.0 && on.0 < off.0, "{on:?} {off:?}");
+        assert!(
+            (on.1 * off.0 - off.1 * on.0).abs() < 1e-12,
+            "same curvature: {on:?} {off:?}"
+        );
     }
 
     #[test]
