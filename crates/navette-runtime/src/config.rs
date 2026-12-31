@@ -113,6 +113,10 @@ pub struct Explore {
     /// toward the same place this many times (`glance::NoWayBan`; 0: never). Microduck, 2026-12-31: targets at
     /// a dog bed's rim brought four looks down in a minute. Optional, Rust runtime only: absent = 0, as before.
     pub blocked_ban_n: i64,
+    /// m, the arc controller slows down within this of an obstacle ahead (`ExploreParams::slow_m`; 0: off).
+    /// Microduck, 2026-12-31: it drove at its full 0.3 m/s up to a dog bed's rim. Optional, Rust runtime only:
+    /// absent = 0, as before.
+    pub slow_m: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -342,7 +346,8 @@ impl Config {
     /// Python's `dataclasses.asdict(cfg)`, for meta.json. `survey` (Rust only) is left out when off and as
     /// an absent table leaves it, `perception.goal_margin_m` (Rust only) when 0, `perception.pitch_check` /
     /// `perception.pitch_check_deg` (Rust only) at true / 6, `explore.target_timeout_s`
-    /// (Rust only) at 30, `explore.reachable_only` / `explore.blocked_ban_n` (Rust only) at false / 0, and
+    /// (Rust only) at 30, `explore.reachable_only` / `explore.blocked_ban_n` / `explore.slow_m` (Rust only) at
+    /// false / 0 / 0, and
     /// `slam.still_only` /
     /// `slam.spin_deg` (Rust only) at false / 180, so that a config without them gives Python's dict.
     pub fn as_dict(&self) -> serde_json::Value {
@@ -374,6 +379,9 @@ impl Config {
             }
             if self.explore.blocked_ban_n == 0 {
                 m.shift_remove("blocked_ban_n");
+            }
+            if self.explore.slow_m == 0.0 {
+                m.shift_remove("slow_m");
             }
         }
         if let Some(serde_json::Value::Object(m)) = v.get_mut("slam") {
@@ -493,6 +501,7 @@ const SECTIONS: [(&str, &[(&str, Kind)]); 11] = [
             ("target_timeout_s", Float),
             ("reachable_only", Bool),
             ("blocked_ban_n", Int),
+            ("slow_m", Float),
         ],
     ),
     (
@@ -865,11 +874,12 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
             .or_insert(toml::Value::Float(crate::pitch_check::THR_DEG));
     }
     // [explore] target_timeout_s may be left out (Rust runtime only): 30 s, as before it existed; reachable_only
-    // and blocked_ban_n likewise: off
+    // blocked_ban_n and slow_m likewise: off
     if let Some(toml::Value::Table(t)) = raw.get_mut("explore") {
         t.entry("target_timeout_s").or_insert(toml::Value::Float(30.0));
         t.entry("reachable_only").or_insert(toml::Value::Boolean(false));
         t.entry("blocked_ban_n").or_insert(toml::Value::Integer(0));
+        t.entry("slow_m").or_insert(toml::Value::Float(0.0));
     }
     // [slam] still_only, spin_deg and reloc_look may be left out (Rust runtime only): every frame, 180 deg and
     // a turn, as before
@@ -1078,6 +1088,7 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
             target_timeout_s: f(explore, "target_timeout_s"),
             reachable_only: b(explore, "reachable_only"),
             blocked_ban_n: i(explore, "blocked_ban_n"),
+            slow_m: f(explore, "slow_m"),
         },
         behaviour: Behaviour {
             default,

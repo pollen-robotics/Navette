@@ -111,6 +111,7 @@ impl PyExploreParams {
             recover_hold_s: self.recover_hold_s,
             look360_m: self.look360_m,
             look_again_m: self.look_again_m,
+            slow_m: 0.0, // Rust runtime only ([explore] slow_m): off, the prototype
         };
         p.validate().map_err(param_err)?;
         Ok(p)

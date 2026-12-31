@@ -839,6 +839,7 @@ pub fn navigator_params(cfg: &Config) -> NavigatorParts {
             recover_hold_s: e.recover_hold_s,
             look360_m: e.look360_m,
             look_again_m: e.look_again_m,
+            slow_m: e.slow_m,
             ..Default::default()
         },
     }

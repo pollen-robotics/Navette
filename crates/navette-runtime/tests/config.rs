@@ -167,6 +167,25 @@ fn test_explore_blocked_ban_n_is_optional_and_checked() {
 }
 
 #[test]
+fn test_explore_slow_m_is_optional_and_reaches_the_controller() {
+    // absent (the reference robot): 0 (off), as before, and left out of meta.json's dict as Python's
+    let cfg = config::load(robot_toml()).unwrap();
+    assert_eq!(cfg.explore.slow_m, 0.0);
+    assert!(cfg.as_dict()["explore"].get("slow_m").is_none());
+    let slow = |c: &config::Config| navette_runtime::nav_loop::navigator_params(c).explore.slow_m;
+    assert_eq!(slow(&cfg), 0.0);
+    // given: in the controller's parameters and in the dict
+    let text = std::fs::read_to_string(robot_toml()).unwrap();
+    let text = text.replacen("[explore]\n", "[explore]\nslow_m = 0.5\n", 1);
+    let cfg = config::parse(&text, robot_toml()).unwrap();
+    assert_eq!(slow(&cfg), 0.5);
+    assert_eq!(cfg.as_dict()["explore"]["slow_m"], 0.5);
+    // checked: >= 0
+    let t = text.replace("slow_m = 0.5", "slow_m = -0.5");
+    assert!(config::parse(&t, robot_toml()).unwrap_err().0.contains("slow_m"));
+}
+
+#[test]
 fn test_slam_still_only_and_spin_deg_are_optional_and_checked() {
     // absent (the reference robot): every frame and 180 deg, as before, and left out of meta.json's dict
     let cfg = config::load(robot_toml()).unwrap();

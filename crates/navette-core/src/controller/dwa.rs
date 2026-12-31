@@ -118,6 +118,13 @@ pub struct ExploreParams {
     /// only clears cells seen free again, which needs the robot to look at them again (see
     /// [`crate::exploration::frontier::FrontierPlanner::plan`]).
     pub look_again_m: f64,
+    /// Slow down near obstacles (m from the robot's centre; 0: off, the prototype). The chosen arc's (v, w)
+    /// is scaled down, its curvature kept, so that v goes from itself with the nearest obstacle ahead (a
+    /// boundary point in view or a map obstacle, in front of the robot's centre) at slow_m or farther, down to
+    /// the slowest of v_set at the clearance (radius + margin). Never faster than the chosen arc, which already
+    /// passed the stopping check; the collision monitor still checks what is sent. Microduck, 2026-12-31: it
+    /// drove at its full 0.3 m/s to within 0-6 cm of a dog bed's rim, the arcs only stopping it there.
+    pub slow_m: f64,
 }
 
 impl Default for ExploreParams {
@@ -149,6 +156,7 @@ impl Default for ExploreParams {
             recover_hold_s: 0.0,
             look360_m: 0.0,
             look_again_m: 0.0,
+            slow_m: 0.0,
         }
     }
 }
@@ -183,6 +191,7 @@ impl ExploreParams {
             ("recover_hold_s", self.recover_hold_s),
             ("look360_m", self.look360_m),
             ("look_again_m", self.look_again_m),
+            ("slow_m", self.slow_m),
         ] {
             params::non_negative(&format!("ExploreParams.{name}"), value)?;
         }
@@ -478,8 +487,34 @@ impl ArcController {
             return turn(p, &mut self.turn, goal, err, dir0);
         }
         self.turn = None; // not turning in place
-        best.unwrap_or((0.0, 0.0))
+        let (v, w) = best.unwrap_or((0.0, 0.0));
+        if p.slow_m > 0.0 && v > 0.0 {
+            // the nearest obstacle ahead: points in view (not the unseen sectors' placeholders) or from the map
+            let near = pts
+                .iter()
+                .enumerate()
+                .filter(|&(k, q)| in_view.get(k) != Some(&false) && q[0] > 0.0)
+                .map(|(_, q)| q[0].hypot(q[1]))
+                .fold(f64::INFINITY, f64::min);
+            let k = slow_factor(v, near, p, s);
+            return (v * k, w * k);
+        }
+        (v, w)
     }
+}
+
+/// slow_m: the factor (<= 1) on the chosen arc's (v, w) with the nearest obstacle ahead at `near` (m from the
+/// centre): v from itself at slow_m (or farther) linearly down to the slowest of v_set at the clearance (never
+/// up: a v already below it is kept).
+fn slow_factor(v: f64, near: f64, p: &ExploreParams, s: &SafetyParams) -> f64 {
+    let floor = p.v_set.iter().copied().fold(f64::INFINITY, f64::min).min(v);
+    let span = p.slow_m - s.clearance();
+    let along = if span > 0.0 {
+        ((near - s.clearance()) / span).clamp(0.0, 1.0)
+    } else {
+        (near >= p.slow_m) as u8 as f64 // slow_m within the clearance: the slowest whenever inside slow_m
+    };
+    (floor + (v - floor) * along) / v
 }
 
 #[cfg(test)]
@@ -615,6 +650,37 @@ mod tests {
             (c.state, c.blocked_since, c.goal),
             (State::Drive, None, Some(0.0))
         );
+    }
+
+    #[test]
+    fn slow_m_slows_down_near_an_obstacle_ahead_along_the_same_arc() {
+        let slow = ExploreParams {
+            slow_m: 1.0,
+            ..Default::default()
+        };
+        // open floor: the out-of-view sectors' boundary (unseen_m, 0.35 m) is no obstacle, full speed
+        assert_eq!(step(slow.clone(), 0.0, &open(), 0.3).0, (0.3, 0.0));
+        // a wall 0.8 m ahead: the same arc, slower. v from 0.3 at slow_m (1.0) to 0.1 (the slowest of v_set) at
+        // the clearance (0.18): 0.1 + 0.2 x (0.8 - 0.18) / (1.0 - 0.18)
+        let wall = |d: f64| scan(move |b| if b.abs() < 10.0 { d } else { f64::INFINITY }, 38.0, 0.4);
+        let (off, _) = step(ExploreParams::default(), 0.0, &wall(0.8), 0.3);
+        let (on, _) = step(slow.clone(), 0.0, &wall(0.8), 0.3);
+        assert_eq!(off.0, 0.3);
+        assert!((on.0 - (0.1 + 0.2 * 0.62 / 0.82)).abs() < 1e-12, "{on:?}");
+        assert!(
+            (on.1 * off.0 - off.1 * on.0).abs() < 1e-12,
+            "same curvature: {on:?} {off:?}"
+        );
+        // never faster than the arc chosen without it, never under the slowest of v_set (or the arc's own v)
+        for d in [0.3, 0.5, 0.9, 1.2, 2.0] {
+            let (off, _) = step(ExploreParams::default(), 0.0, &wall(d), 0.3);
+            let (on, _) = step(slow.clone(), 0.0, &wall(d), 0.3);
+            assert!(
+                on.0 <= off.0 && on.0 >= off.0.min(0.1) - 1e-12,
+                "{d}: {on:?} {off:?}"
+            );
+            assert!(on.1.abs() <= off.1.abs(), "{d}: {on:?} {off:?}");
+        }
     }
 
     #[test]
