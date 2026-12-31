@@ -2512,3 +2512,71 @@ fn test_floor_attitude_reaches_the_relocalisers_params() {
     let b = shadow(&cfg, "run1", quiet());
     assert!(b.with_core(|c| c.hooks.relocalisers.params.floor_attitude));
 }
+
+#[test]
+fn test_places_moving_frames_give_place_keyframes_only() {
+    // [slam] places_moving: frames of the drive the scans do not take give place keyframes, the front end
+    // gets nothing (no frame counted, no scan mapped), each image belongs to the last front-end frame
+    let tmp = tmp_dir("places_moving");
+    let cfg = slam_cfg(&tmp);
+    let sh = shadow(&cfg, "r", quiet());
+    let s = seq();
+    let img = || Some(gray(64, 36, 128));
+    let kf = |sh: &SlamShadow| sh.with_core(|c| (c.chunk().frames, c.chunk().db.len()));
+    // before the chunk's first front-end frame: nothing (an image needs a frame to belong to)
+    sh.places(args(s, 0, s.odom[0], 0.0, img(), true)).unwrap();
+    assert_eq!(kf(&sh), (0, 0));
+    // one still frame, then a drive of places-only frames
+    drive_images(&sh, 0, 1, |_| 0.0, true);
+    let (frames0, n0) = kf(&sh);
+    assert_eq!((frames0, n0), (1, 1));
+    let hi = 400;
+    for i in 1..hi {
+        sh.places(args(s, i, s.odom[i], 0.0, img(), true)).unwrap();
+    }
+    let (frames1, n1) = kf(&sh);
+    assert_eq!(frames1, frames0, "no front-end frame from a places-only frame");
+    // as many as the keyframe rule gives (0.5 m driven or view_deg of camera heading, KF_GAP_S apart)
+    let mut last = (s.t[0], s.odom[0][0], s.odom[0][1], s.odom[0][2]);
+    let mut want = 0;
+    for i in 1..hi {
+        let o = s.odom[i];
+        if place_keyframe(Some(last), s.t[i], o[0], o[1], o[2], cfg.slam.view_deg) {
+            last = (s.t[i], o[0], o[1], o[2]);
+            want += 1;
+        }
+    }
+    assert!(want > 0, "the drive moves enough for keyframes");
+    assert_eq!(
+        n1 - n0,
+        want,
+        "place keyframes while driving, by the keyframe rule"
+    );
+    let (kf_frames, places) = sh.with_core(|c| (c.chunk().kf_frames.clone(), c.chunk().places().len()));
+    assert!(
+        kf_frames.iter().all(|&f| f == 0),
+        "each at the last front-end frame: {kf_frames:?}"
+    );
+    assert_eq!(places, n1, "every image placed by its frame's correction");
+    // not a drive: nothing
+    let i = hi + 200;
+    sh.places(args(s, i, s.odom[i], 0.0, img(), false)).unwrap();
+    assert_eq!(kf(&sh).1, n1);
+}
+
+#[test]
+fn test_places_moving_gate() {
+    // only a drive's frame the still test refuses, with still_only and places_moving both on
+    let f = nav_loop::slam_places_only;
+    assert!(f(true, true, true, false));
+    assert!(
+        !f(true, true, true, true),
+        "still: the frame goes to step() whole"
+    );
+    assert!(!f(false, true, true, false), "not driving (or relocalising)");
+    assert!(
+        !f(true, false, true, false),
+        "without still_only every frame goes to step()"
+    );
+    assert!(!f(true, true, false, false), "places_moving off: as before");
+}

@@ -92,6 +92,21 @@ pub trait Slam: Send {
         cam_offset: (f64, f64),
         full_look: bool,
     );
+    /// `[slam] places_moving`: a frame of a drive the scans do not take (the base not still) for a place
+    /// keyframe only, step's arguments (the scan is not mapped). Nothing by default.
+    #[allow(clippy::too_many_arguments)]
+    fn step_places(
+        &mut self,
+        _t: f64,
+        _pose: (f64, f64, f64),
+        _scan: &Scan,
+        _cam_h: f64,
+        _cam_heading: f64,
+        _gray: Option<(usize, usize, Vec<u8>)>,
+        _up_c: [f64; 3],
+        _cam_offset: (f64, f64),
+    ) {
+    }
     /// The status line shown with the run's.
     fn status(&self) -> String;
     /// The shadow's picture (JPEG), if any.

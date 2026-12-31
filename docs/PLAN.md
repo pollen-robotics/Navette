@@ -289,6 +289,9 @@ robots that run it without Python. Each is off unless a robot's config asks for 
   arc, ahead, up to `slow_m` along it) at `slow_m` to the slowest of `v_set` at the clearance; never faster, the
   collision monitor unchanged (microduck, 2026-12-31: full 0.3 m/s up to a dog bed's rim; walls beside a 0.7 m
   passage do not count).
+- **`[slam] places_moving`** (optional, default false, with `still_only`): place keyframes (images) also from
+  the frames of a drive the still test refuses; the scans stay still-only (microduck, 2026-12-31: its map held
+  images from its stops only, about 5 each, facing forward).
 - **`[explore] turn_k`, `near_m`, `min_unknown_m2`** (optional, defaults 0.5 / 0 = off / 0.1, the planner's
   values before they were settings; `FrontierParams`): path cost per radian turned toward a frontier, the
   give-up-from-near distance (a target faced from within `near_m` and still a frontier 5 s later), the smallest

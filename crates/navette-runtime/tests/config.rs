@@ -912,3 +912,24 @@ fn test_explore_turn_k_near_m_min_unknown_m2_are_optional_and_reach_the_planner(
     let t = text.replace("near_m = 0.6", "near_m = \"far\"");
     assert!(config::parse(&t, robot_toml()).unwrap_err().0.contains("near_m"));
 }
+
+#[test]
+fn test_slam_places_moving_is_optional() {
+    // absent: off, as before, and left out of meta.json's dict; given: read
+    let text = std::fs::read_to_string(robot_toml()).unwrap();
+    let cfg = config::load(robot_toml()).unwrap();
+    assert!(!cfg.slam.places_moving);
+    let slam = "[slam]\nenabled = false\nplaces_moving = true\n";
+    let with = if text.contains("[slam]\n") {
+        text.replacen("[slam]\n", "[slam]\nplaces_moving = true\n", 1)
+    } else {
+        format!("{text}\n{slam}")
+    };
+    match config::parse(&with, robot_toml()) {
+        Ok(c) => {
+            assert!(c.slam.places_moving);
+            assert_eq!(c.as_dict()["slam"]["places_moving"], true);
+        }
+        Err(e) => panic!("{}", e.0),
+    }
+}

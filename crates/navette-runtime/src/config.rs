@@ -240,6 +240,12 @@ pub struct Slam {
     /// its head, its body turning slowly (Microduck). Optional, Rust runtime only: absent = 0, the sweep then one
     /// turn of look_deg and its relocalisation, as before.
     pub look_sweeps: i64,
+    /// With `still_only`, the frames of a drive taken while the base is not still still give place keyframes
+    /// (images for relocalisation, every 0.5 m or view_deg of camera heading); the scans stay still-only
+    /// (`Slam::step_places`). Microduck 2026-12-31: its walking frames were as sharp as its still ones (8 ms
+    /// exposure); 28 of them added to a 299-image map took a head sweep from 0 votes to accepted. Optional, Rust
+    /// runtime only: absent = false, still frames only, as before.
+    pub places_moving: bool,
 }
 
 /// Python's `SLAM_OFF`.
@@ -265,6 +271,7 @@ pub fn slam_off() -> Slam {
         sweep_view_deg: 0.0,
         look_net: false,
         look_sweeps: 0,
+        places_moving: false,
     }
 }
 
@@ -458,6 +465,9 @@ impl Config {
             if self.slam.look_sweeps == 0 {
                 m.shift_remove("look_sweeps");
             }
+            if !self.slam.places_moving {
+                m.shift_remove("places_moving");
+            }
         }
         v
     }
@@ -617,6 +627,7 @@ const SLAM_FIELDS: &[(&str, Kind)] = &[
     ("sweep_view_deg", Float),
     ("look_net", Bool),
     ("look_sweeps", Int),
+    ("places_moving", Bool),
 ];
 
 /// `[survey]`, optional (Rust runtime only).
@@ -958,6 +969,7 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
         t.entry("sweep_view_deg").or_insert(toml::Value::Float(0.0));
         t.entry("look_net").or_insert(toml::Value::Boolean(false));
         t.entry("look_sweeps").or_insert(toml::Value::Integer(0));
+        t.entry("places_moving").or_insert(toml::Value::Boolean(false));
     }
     let mut tables = Vec::new();
     for (name, fields) in SECTIONS {
@@ -1053,6 +1065,7 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
             sweep_view_deg: f(t, "sweep_view_deg"),
             look_net: b(t, "look_net"),
             look_sweeps: i(t, "look_sweeps"),
+            places_moving: b(t, "places_moving"),
         },
         None => slam_off(),
     };

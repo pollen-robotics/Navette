@@ -397,6 +397,12 @@ pub fn slam_feeds(driving: bool, still_only: bool, is_still: bool) -> bool {
     driving && (!still_only || is_still)
 }
 
+/// `[slam] places_moving`: whether a frame of a drive that [`slam_feeds`] refuses (still_only, the base not
+/// still) goes to the SLAM for a place keyframe only.
+pub fn slam_places_only(driving: bool, still_only: bool, places_moving: bool, is_still: bool) -> bool {
+    driving && still_only && places_moving && !is_still
+}
+
 /// `[slam] reloc_look = "sweep"`: the START survey's head sweep as the relocalisation look.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SweepLook {
@@ -2248,6 +2254,29 @@ pub fn run(
                     (frame.t_base_cam[0][3], frame.t_base_cam[1][3]),
                     out.state == "LOOK", // the explorer's full look: a placement fix
                 );
+                // [slam] places_moving: a frame of the drive the scans do not take (not still) for a place
+                // keyframe only
+                if slam_places_only(
+                    ctrl.state() == CtrlState::Driving && out.state != "RELOC",
+                    cfg.slam.still_only,
+                    cfg.slam.places_moving,
+                    is_still,
+                ) {
+                    let gray = frame
+                        .image
+                        .as_ref()
+                        .map(|im| (im.width, im.height, crate::stuck_check::bgr_to_gray(im)));
+                    locked(s).step_places(
+                        t,
+                        loc_pose,
+                        &scan,
+                        cam_h,
+                        cam_heading,
+                        gray,
+                        up_c,
+                        (frame.t_base_cam[0][3], frame.t_base_cam[1][3]),
+                    );
+                }
             }
             // keyframes only while the base drives
             if let Some(k) = keyframes.as_mut() {

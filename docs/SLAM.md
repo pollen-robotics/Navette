@@ -337,6 +337,11 @@ standing still, by `[survey]`'s still test (no command sent, odometry under stil
 with spin_deg 180, no local map closes and nothing is matched. `spin_camera` (default false) counts the head's yaw toward
 `spin_deg`: the replay above assumed it, but the base heading alone never turns during a head sweep, so on the duck
 (2026-12-30) no spin closed and nothing was matched; the Microduck sets it.
+`places_moving` (default false; with `still_only`) still takes the frames of a drive the still test refuses
+for place keyframes (`Slam::step_places`: images only, every 0.5 m or view_deg of camera heading; no scan,
+no front-end frame; each image moves with the chunk's last front-end frame's correction). The Microduck's walking
+frames (2026-12-31, 8 ms exposure) were as sharp as its still ones; 28 of them added to a 299-image map took
+a mark-2 head sweep from 0 votes to accepted (5 votes), the full look from 9 to 26.
 
 `confirm_later` (Rust runtime only, optional; absent = false, as before) keeps trying to confirm a chunk whose
 scan refinement was not used: on the duck (2026-12-30, run 2) the only accepted look was a retry while driving

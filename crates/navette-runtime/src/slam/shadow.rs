@@ -670,6 +670,8 @@ pub struct ShadowCore {
 
 enum Job {
     Step(Box<StepArgs>),
+    /// `[slam] places_moving`: a frame of a drive taken for a place keyframe only (no scan, no frame counted)
+    Places(Box<StepArgs>),
     BeginLook(Pose3),
     ResumeLook(Pose3),
     SweepViews,
@@ -684,6 +686,7 @@ impl Job {
     fn name(&self) -> &'static str {
         match self {
             Job::Step(_) => "_step",
+            Job::Places(_) => "_places",
             Job::BeginLook(_) => "_begin_look",
             Job::ResumeLook(_) => "_resume_look",
             Job::SweepViews => "sweep_views",
@@ -756,6 +759,7 @@ impl ShadowCore {
     fn run(&mut self, job: Job) -> Result<(), String> {
         match job {
             Job::Step(a) => self.step(*a),
+            Job::Places(a) => self.places(*a),
             Job::BeginLook(p) => {
                 self.begin_look(p);
                 Ok(())
@@ -847,9 +851,29 @@ impl ShadowCore {
                     self.add_look_view(rel, gray, att)?;
                 }
             }
-        } else if a.driving
-            && a.gray.is_some()
-            && place_keyframe(
+        } else if a.driving {
+            self.place_keyframe(&a, odom, cam, att, true)?;
+        }
+        if a.t - self.view_t >= VIEW_S {
+            self.view_t = a.t;
+            self.update_view();
+        }
+        Ok(())
+    }
+
+    /// A place keyframe from this frame if it is due (`place_keyframe`): its ORB features into the chunk's
+    /// place database, then the retry while driving. `counted`: the frame went to the front end (a frame of
+    /// the chunk); a `[slam] places_moving` frame did not, so it is never a view of a placement fix.
+    fn place_keyframe(
+        &mut self,
+        a: &StepArgs,
+        odom: Pose3,
+        cam: f64,
+        att: Option<[f64; 6]>,
+        counted: bool,
+    ) -> Result<(), String> {
+        if a.gray.is_none()
+            || !place_keyframe(
                 self.chunk().last_kf,
                 a.t,
                 odom[0],
@@ -858,68 +882,82 @@ impl ShadowCore {
                 self.cfg.view_deg,
             )
         {
-            let gray = a.gray.as_ref().expect("a frame");
-            let (kp, desc) = orb_features(gray, N_FEATURES);
-            let xf = self.xfeat_of(gray)?;
-            let pose = [odom[0], odom[1], cam];
-            let chunk_id = self.chunk().id;
-            let has_fix = self.fix_look.is_some();
-            let c = self.chunks.last_mut().expect("a chunk");
-            c.db.add(Entry {
-                pose,
-                kp: kp.clone(),
-                desc: desc.clone(),
-                tag: a.t,
-                hist: None,
-                xf: xf.clone(),
-                att,
-                lm: None,
-            });
-            c.last_kf = Some((a.t, odom[0], odom[1], cam));
-            let frame = c.frames as i64 - 1;
-            let fix = a.full_look && c.t.is_some() && c.refine.is_none();
-            c.kf_frames.push(frame);
-            if fix {
-                // a full look of a placed chunk: its keyframes are also the views of a placement fix (relative
-                // to its first one by odometry), relocalised when the look ends
-                if !has_fix {
-                    self.fix_look = Some(Look {
-                        anchor: pose,
-                        views: Vec::new(),
-                        grays: Vec::new(),
-                        last: None,
-                        start: frame,
-                        anchor_frame: Some(frame),
-                        retry: false,
-                        chunk: Some(chunk_id),
-                    });
-                }
-                let fl = self.fix_look.as_mut().expect("a full look");
-                let rel = compose(inverse(fl.anchor), pose);
-                fl.views.push(View {
-                    kp: Some(kp),
-                    desc,
-                    rel: Rel::Pose(rel),
-                    xf,
-                    att,
+            return Ok(());
+        }
+        let gray = a.gray.as_ref().expect("a frame");
+        let (kp, desc) = orb_features(gray, N_FEATURES);
+        let xf = self.xfeat_of(gray)?;
+        let pose = [odom[0], odom[1], cam];
+        let chunk_id = self.chunk().id;
+        let has_fix = self.fix_look.is_some();
+        let c = self.chunks.last_mut().expect("a chunk");
+        c.db.add(Entry {
+            pose,
+            kp: kp.clone(),
+            desc: desc.clone(),
+            tag: a.t,
+            hist: None,
+            xf: xf.clone(),
+            att,
+            lm: None,
+        });
+        c.last_kf = Some((a.t, odom[0], odom[1], cam));
+        let frame = c.frames as i64 - 1;
+        let fix = counted && a.full_look && c.t.is_some() && c.refine.is_none();
+        c.kf_frames.push(frame);
+        if fix {
+            // a full look of a placed chunk: its keyframes are also the views of a placement fix (relative
+            // to its first one by odometry), relocalised when the look ends
+            if !has_fix {
+                self.fix_look = Some(Look {
+                    anchor: pose,
+                    views: Vec::new(),
+                    grays: Vec::new(),
+                    last: None,
+                    start: frame,
+                    anchor_frame: Some(frame),
+                    retry: false,
+                    chunk: Some(chunk_id),
                 });
             }
-            let c = self.chunk();
-            if c.t.is_none()
-                && c.kf_frames.len() >= RETRY_VIEWS
-                && c.cum.last().copied().unwrap_or(0.0) - c.last_retry >= RETRY_M
-                && self.has_reference(false)
-            {
-                let c = self.chunk_mut();
-                c.last_retry = *c.cum.last().expect("frames");
-                self.retry()?;
-            }
+            let fl = self.fix_look.as_mut().expect("a full look");
+            let rel = compose(inverse(fl.anchor), pose);
+            fl.views.push(View {
+                kp: Some(kp),
+                desc,
+                rel: Rel::Pose(rel),
+                xf,
+                att,
+            });
         }
-        if a.t - self.view_t >= VIEW_S {
-            self.view_t = a.t;
-            self.update_view();
+        let c = self.chunk();
+        if c.t.is_none()
+            && c.kf_frames.len() >= RETRY_VIEWS
+            && c.cum.last().copied().unwrap_or(0.0) - c.last_retry >= RETRY_M
+            && self.has_reference(false)
+        {
+            let c = self.chunk_mut();
+            c.last_retry = *c.cum.last().expect("frames");
+            self.retry()?;
         }
         Ok(())
+    }
+
+    /// `[slam] places_moving`: a frame of a drive the scans do not take (not still) still gives a place keyframe
+    /// when one is due; nothing while handled, while a relocalisation look is open, or before the chunk's first
+    /// front-end frame. The image belongs to the chunk's last front-end frame: it moves with that frame's loop
+    /// correction (`Chunk::places_with`).
+    fn places(&mut self, a: StepArgs) -> Result<(), String> {
+        self.after_handling();
+        if lock(&self.sh.handling).active() || self.look.is_some() || !a.driving || self.chunk().frames == 0 {
+            return Ok(());
+        }
+        let odom = a.odom;
+        let cam = odom[2] + a.cam_heading;
+        let att = a
+            .up_c
+            .map(|u| [u[0], u[1], u[2], a.cam_h, a.cam_offset.0, a.cam_offset.1]);
+        self.place_keyframe(&a, odom, cam, att, false)
     }
 
     /// The front end's new matching attempts of chunk k: one row each in <out_dir>/slam/matches.csv, and a log
@@ -2237,6 +2275,11 @@ impl SlamShadow {
         self.submit(Job::Step(Box::new(a)))
     }
 
+    /// `[slam] places_moving`: a frame of a drive for a place keyframe only (see `ShadowCore::places`).
+    pub fn places(&self, a: StepArgs) -> Result<(), String> {
+        self.submit(Job::Places(Box::new(a)))
+    }
+
     /// cam_pose: (x, y, camera heading) in odom at the look's start: its anchor.
     pub fn begin_look(&self, cam_pose: Pose3) -> Result<(), String> {
         self.sh.set_status("relocalising: turning".into());
@@ -2483,6 +2526,34 @@ impl Slam for SlamShadow {
         };
         if let Err(e) = SlamShadow::step(self, a) {
             self.sh.log(&format!("slam: _step failed: {e}"));
+        }
+    }
+
+    fn step_places(
+        &mut self,
+        t: f64,
+        pose: (f64, f64, f64),
+        scan: &Scan,
+        cam_h: f64,
+        cam_heading: f64,
+        gray: Option<(usize, usize, Vec<u8>)>,
+        up_c: [f64; 3],
+        cam_offset: (f64, f64),
+    ) {
+        let a = StepArgs {
+            t,
+            odom: [pose.0, pose.1, pose.2],
+            scan: scan.clone(),
+            cam_h,
+            cam_heading,
+            gray: gray.map(|(w, h, d)| Gray::new(w, h, d)),
+            driving: true,
+            up_c: Some(up_c),
+            cam_offset,
+            full_look: false,
+        };
+        if let Err(e) = SlamShadow::places(self, a) {
+            self.sh.log(&format!("slam: _places failed: {e}"));
         }
     }
 
