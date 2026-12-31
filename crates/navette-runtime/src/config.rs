@@ -117,6 +117,17 @@ pub struct Explore {
     /// clearance of the arc, ahead; `ExploreParams::slow_m`; 0: off). Microduck, 2026-12-31: it drove at its
     /// full 0.3 m/s up to a dog bed's rim. Optional, Rust runtime only: absent = 0, as before.
     pub slow_m: f64,
+    /// Metres of path cost per radian the robot must turn toward a frontier (`FrontierParams::turn_k`): higher
+    /// prefers frontiers ahead. Microduck, 2026-12-31: half its new targets lay to the side or behind, each a
+    /// turn in place (50-116 deg turned per metre driven). Optional, Rust runtime only: absent = 0.5, as before.
+    pub turn_k: f64,
+    /// m, a target come within this of, faced, and still a frontier 5 s later is given up from near
+    /// (`FrontierParams::near_m`, `nav_loop::NEAR_TIMEOUT_S`; 0: off): one the camera cannot see from there.
+    /// Optional, Rust runtime only: absent = 0 (`nav_loop::NEAR_M`), as before.
+    pub near_m: f64,
+    /// m^2, unknown holes smaller than this are no frontier (`FrontierParams::min_unknown_m2`). Optional, Rust
+    /// runtime only: absent = 0.1, as before.
+    pub min_unknown_m2: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -320,6 +331,9 @@ pub const RELOC_METHODS: [&str; 2] = ["votes", "geo"];
 /// `[slam] reloc_look`: how a START that must relocalise looks around (Rust runtime only).
 pub const RELOC_LOOKS: [&str; 2] = ["turn", "sweep"];
 pub const BEHAVIOURS: [&str; 3] = ["explore", "forward", "teleop"];
+/// `[explore] turn_k` and `min_unknown_m2` when absent: `FrontierParams::default()`'s (a test holds them equal).
+pub const TURN_K: f64 = 0.5;
+pub const MIN_UNKNOWN_M2: f64 = 0.1;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Config {
@@ -366,7 +380,8 @@ impl Config {
     /// an absent table leaves it, `perception.goal_margin_m` (Rust only) when 0, `perception.pitch_check` /
     /// `perception.pitch_check_deg` (Rust only) at true / 6, `explore.target_timeout_s`
     /// (Rust only) at 30, `explore.reachable_only` / `explore.blocked_ban_n` / `explore.slow_m` (Rust only) at
-    /// false / 0 / 0, and
+    /// false / 0 / 0, `explore.turn_k` / `explore.near_m` / `explore.min_unknown_m2` (Rust only) at 0.5 / 0 / 0.1,
+    /// and
     /// `slam.still_only` /
     /// `slam.spin_deg` (Rust only) at false / 180, so that a config without them gives Python's dict.
     pub fn as_dict(&self) -> serde_json::Value {
@@ -401,6 +416,15 @@ impl Config {
             }
             if self.explore.slow_m == 0.0 {
                 m.shift_remove("slow_m");
+            }
+            if self.explore.turn_k == TURN_K {
+                m.shift_remove("turn_k");
+            }
+            if self.explore.near_m == crate::nav_loop::NEAR_M {
+                m.shift_remove("near_m");
+            }
+            if self.explore.min_unknown_m2 == MIN_UNKNOWN_M2 {
+                m.shift_remove("min_unknown_m2");
             }
         }
         if let Some(serde_json::Value::Object(m)) = v.get_mut("slam") {
@@ -530,6 +554,9 @@ const SECTIONS: [(&str, &[(&str, Kind)]); 11] = [
             ("reachable_only", Bool),
             ("blocked_ban_n", Int),
             ("slow_m", Float),
+            ("turn_k", Float),
+            ("near_m", Float),
+            ("min_unknown_m2", Float),
         ],
     ),
     (
@@ -905,12 +932,17 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
             .or_insert(toml::Value::Float(crate::pitch_check::THR_DEG));
     }
     // [explore] target_timeout_s may be left out (Rust runtime only): 30 s, as before it existed; reachable_only
-    // blocked_ban_n and slow_m likewise: off
+    // blocked_ban_n and slow_m likewise: off; turn_k, near_m and min_unknown_m2: the planner's values before them
     if let Some(toml::Value::Table(t)) = raw.get_mut("explore") {
         t.entry("target_timeout_s").or_insert(toml::Value::Float(30.0));
         t.entry("reachable_only").or_insert(toml::Value::Boolean(false));
         t.entry("blocked_ban_n").or_insert(toml::Value::Integer(0));
         t.entry("slow_m").or_insert(toml::Value::Float(0.0));
+        t.entry("turn_k").or_insert(toml::Value::Float(TURN_K));
+        t.entry("near_m")
+            .or_insert(toml::Value::Float(crate::nav_loop::NEAR_M));
+        t.entry("min_unknown_m2")
+            .or_insert(toml::Value::Float(MIN_UNKNOWN_M2));
     }
     // [slam] still_only, spin_deg and reloc_look may be left out (Rust runtime only): every frame, 180 deg and
     // a turn, as before
@@ -1131,6 +1163,9 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
             reachable_only: b(explore, "reachable_only"),
             blocked_ban_n: i(explore, "blocked_ban_n"),
             slow_m: f(explore, "slow_m"),
+            turn_k: f(explore, "turn_k"),
+            near_m: f(explore, "near_m"),
+            min_unknown_m2: f(explore, "min_unknown_m2"),
         },
         behaviour: Behaviour {
             default,

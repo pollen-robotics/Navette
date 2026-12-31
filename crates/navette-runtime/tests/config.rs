@@ -876,3 +876,39 @@ fn test_slam_sweep_view_deg_look_net_and_look_sweeps_are_optional_and_checked() 
     assert_eq!(sweep.slam.look_sweeps, 3);
     assert_eq!(sweep.as_dict()["slam"]["look_sweeps"], 3);
 }
+
+#[test]
+fn test_explore_turn_k_near_m_min_unknown_m2_are_optional_and_reach_the_planner() {
+    // absent (the reference robot): the planner's values before they were settings, and left out of the dict
+    let cfg = config::load(robot_toml()).unwrap();
+    let d = navette_core::exploration::frontier::FrontierParams::default();
+    assert_eq!(
+        (config::TURN_K, config::MIN_UNKNOWN_M2),
+        (d.turn_k, d.min_unknown_m2)
+    );
+    let fp = |c: &config::Config| navette_runtime::nav_loop::navigator_params(c).frontier;
+    let f = fp(&cfg);
+    assert_eq!(
+        (f.turn_k, f.near_m, f.min_unknown_m2),
+        (0.5, navette_runtime::nav_loop::NEAR_M, 0.1)
+    );
+    for k in ["turn_k", "near_m", "min_unknown_m2"] {
+        assert!(cfg.as_dict()["explore"].get(k).is_none(), "{k}");
+    }
+    // given: in the planner's parameters and in the dict
+    let text = std::fs::read_to_string(robot_toml()).unwrap();
+    let text = text.replacen(
+        "[explore]\n",
+        "[explore]\nturn_k = 1.5\nnear_m = 0.6\nmin_unknown_m2 = 0.3\n",
+        1,
+    );
+    let cfg = config::parse(&text, robot_toml()).unwrap();
+    let f = fp(&cfg);
+    assert_eq!((f.turn_k, f.near_m, f.min_unknown_m2), (1.5, 0.6, 0.3));
+    assert_eq!(cfg.as_dict()["explore"]["turn_k"], 1.5);
+    assert_eq!(cfg.as_dict()["explore"]["near_m"], 0.6);
+    assert_eq!(cfg.as_dict()["explore"]["min_unknown_m2"], 0.3);
+    // checked: a number
+    let t = text.replace("near_m = 0.6", "near_m = \"far\"");
+    assert!(config::parse(&t, robot_toml()).unwrap_err().0.contains("near_m"));
+}

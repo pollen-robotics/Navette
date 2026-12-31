@@ -289,6 +289,11 @@ robots that run it without Python. Each is off unless a robot's config asks for 
   arc, ahead, up to `slow_m` along it) at `slow_m` to the slowest of `v_set` at the clearance; never faster, the
   collision monitor unchanged (microduck, 2026-12-31: full 0.3 m/s up to a dog bed's rim; walls beside a 0.7 m
   passage do not count).
+- **`[explore] turn_k`, `near_m`, `min_unknown_m2`** (optional, defaults 0.5 / 0 = off / 0.1, the planner's
+  values before they were settings; `FrontierParams`): path cost per radian turned toward a frontier, the
+  give-up-from-near distance (a target faced from within `near_m` and still a frontier 5 s later), the smallest
+  unknown hole that is a frontier (microduck, 2026-12-31: half its new targets lay to the side or behind, 50-116
+  deg turned in place per metre driven).
 - **`[perception] pitch_check`, `pitch_check_deg`** (optional, default true / 6, `pitch_check.rs`): the step
   check on or off and its threshold above the driving baseline; a swaying gait needs it higher (microduck,
   2026-12-30: 6 deg fired 6-7 times in 3 minutes on flat tiles, each strip costly and a look).
