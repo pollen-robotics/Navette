@@ -1947,8 +1947,10 @@ pub struct ShadowOptions {
 
 impl SlamShadow {
     /// cfg: the robot config (its [slam] table and the adapter's calib); home: the map's name.
-    pub fn new(cfg: &Config, home: &str, log: Log, opts: ShadowOptions) -> Result<Self, String> {
+    pub fn new(cfg: &Config, home: &str, log: Log, mut opts: ShadowOptions) -> Result<Self, String> {
         let scfg = cfg.slam.clone();
+        // the ORB votes' parameters from [slam] (the worker's and this thread's)
+        opts.hooks.relocalisers.params.vote_yaw = scfg.vote_yaw;
         let vocab = Arc::new(Vocabulary::load(&scfg.vocab)?);
         let calib = cfg
             .adapter

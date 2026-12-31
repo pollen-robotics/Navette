@@ -184,6 +184,11 @@ pub struct Slam {
     /// disagreed by 2.62 m and the run was saved unmerged). Optional, Rust runtime only: absent = false, the
     /// chunk stays unconfirmed, as before.
     pub confirm_later: bool,
+    /// An image vote whose floor relative pose does not solve takes the yaw between the view and its matched
+    /// map image (`PlaceParams::vote_yaw`) instead of assuming the view looked where the image did (Microduck
+    /// 2026-12-31: the floor pose never solved and a START look's votes disagreed in heading). Optional, Rust
+    /// runtime only: absent = false, as before.
+    pub vote_yaw: bool,
     /// How a START that must relocalise looks: "turn" turns the body in place `look_deg` (as before it
     /// existed); "sweep" relocalises from the START survey's head sweep first and turns `look_deg` only if
     /// that is not accepted, the turn's views added to the sweep's (needs `[survey]` on with `yaw_deg` > 0).
@@ -209,6 +214,7 @@ pub fn slam_off() -> Slam {
         spin_deg: 180.0,
         spin_camera: false,
         confirm_later: false,
+        vote_yaw: false,
         reloc_look: "turn".into(),
     }
 }
@@ -361,6 +367,9 @@ impl Config {
             if !self.slam.confirm_later {
                 m.shift_remove("confirm_later");
             }
+            if !self.slam.vote_yaw {
+                m.shift_remove("vote_yaw");
+            }
             if self.slam.reloc_look == "turn" {
                 m.shift_remove("reloc_look");
             }
@@ -511,6 +520,7 @@ const SLAM_FIELDS: &[(&str, Kind)] = &[
     ("spin_deg", Float),
     ("spin_camera", Bool),
     ("confirm_later", Bool),
+    ("vote_yaw", Bool),
     ("reloc_look", Str),
 ];
 
@@ -837,6 +847,7 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
         t.entry("spin_deg").or_insert(toml::Value::Float(180.0));
         t.entry("spin_camera").or_insert(toml::Value::Boolean(false));
         t.entry("confirm_later").or_insert(toml::Value::Boolean(false));
+        t.entry("vote_yaw").or_insert(toml::Value::Boolean(false));
         t.entry("reloc_look")
             .or_insert(toml::Value::String("turn".into()));
     }
@@ -928,6 +939,7 @@ pub fn parse(text: &str, path: impl AsRef<Path>) -> Result<Config, ConfigError> 
             spin_deg: f(t, "spin_deg"),
             spin_camera: b(t, "spin_camera"),
             confirm_later: b(t, "confirm_later"),
+            vote_yaw: b(t, "vote_yaw"),
             reloc_look: s(t, "reloc_look"),
         },
         None => slam_off(),

@@ -46,6 +46,8 @@ pub type RelocFn =
 pub struct Relocalisers {
     pub votes: Option<Arc<RelocFn>>,
     pub geo: Option<Arc<RelocFn>>,
+    /// the real ORB votes' parameters (`[slam] vote_yaw`); the default: places.py's
+    pub params: PlaceParams,
 }
 
 impl Relocalisers {
@@ -57,7 +59,7 @@ impl Relocalisers {
     ) -> Result<PlaceResult, String> {
         match &self.votes {
             Some(f) => f(r, views, camera),
-            None => Ok(relocalise_views(r, views, &PlaceParams::default(), None, camera)),
+            None => Ok(relocalise_views(r, views, &self.params, None, camera)),
         }
     }
 

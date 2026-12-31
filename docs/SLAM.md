@@ -360,6 +360,13 @@ drifted ~15 deg; with a map of the first 60 s only, none of 19 sweeps away from 
 robot at its keyframe's position: within the keyframe spacing (0.5 m). In "relocalise" mode with a chunk already
 placed, a sweep not accepted does not turn (RelocLook reads needs_reloc).
 
+`vote_yaw` (Rust runtime only, optional; absent = false, as before; `PlaceParams::vote_yaw`): an image vote whose
+floor relative pose does not solve takes the yaw between the view and its map image (median azimuth difference of
+their fundamental-matrix inliers, `places::relative_yaw`) instead of assuming the view looked where the image did.
+Offline on the duck's explore2 run (2026-12-31, floor_relpose never solved): looks 2/3/4/6 accepted within
+0.14/0.26/0.03/0.16 m (none without it), explore1's START still within 0.01 m; with the map images within 1 m of
+each look's place removed, no look is accepted (nor with min_inliers 20 or 15).
+
 Robot test 2026-11-22 (run 20261122-133756, one program, 4 STARTs; fixes found on the way: map only drive /
 look frames, the worker thread, place keyframes during turns): exploration ~10 min (corridor, living room; 148
 keyframe images, 7 look360 looks, no perception stall), then 3 carries (lift detected each time):

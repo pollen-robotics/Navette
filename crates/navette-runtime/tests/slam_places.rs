@@ -329,3 +329,77 @@ fn extend_moves_entries_and_keeps_histograms() {
     }
     assert!(d2.hists.iter().zip(&db.hists).all(|(a, b)| Arc::ptr_eq(a, b)));
 }
+
+/// A database of one map image (its ORB features given) that every view matches with 100 inliers.
+struct OneImage {
+    pose: Pose3,
+    kp: Vec<Kp>,
+    desc: Vec<Desc>,
+}
+
+impl VoteSource for OneImage {
+    fn query(&self, _: &[Kp], _: &[Desc], _: &PlaceParams, _: Option<&[bool]>) -> Vec<(usize, usize)> {
+        vec![(0, 100)]
+    }
+    fn pose(&self, _: usize) -> Pose3 {
+        self.pose
+    }
+    fn orb(&self, _: usize) -> (&[Kp], &[Desc]) {
+        (&self.kp, &self.desc)
+    }
+}
+
+/// The map image's and the view's keypoints (shared descriptors) of points above the camera (walls, furniture:
+/// no floor, so floor_relpose does not solve), seen by a level camera at the origin and at `view` (x, y, yaw).
+fn wall_pair(view: Pose3) -> (Vec<Kp>, Vec<Kp>, Vec<Desc>) {
+    let mut r = Rng::new(7);
+    let k = [[400.0, 0.0, 320.0], [0.0, 400.0, 180.0], [0.0, 0.0, 1.0]];
+    let pts: Vec<[f64; 3]> = (0..400)
+        .map(|_| [r.uniform(2.0, 5.0), r.uniform(-2.0, 4.0), r.uniform(0.5, 1.5)])
+        .collect();
+    let (a, za) = project_floor(&pts, [0.0, 0.0, 0.0], 0.27, 0.0, &k);
+    let (b, zb) = project_floor(&pts, view, 0.27, 0.0, &k);
+    let inside = |u: &[f64; 2]| u[0] > 0.0 && u[0] < 640.0 && u[1] > 0.0 && u[1] < 360.0;
+    let ok: Vec<usize> = (0..pts.len())
+        .filter(|&i| za[i] > 0.0 && zb[i] > 0.0 && inside(&a[i]) && inside(&b[i]))
+        .collect();
+    let f32s = |v: &[[f64; 2]]| -> Vec<Kp> { ok.iter().map(|&i| [v[i][0] as f32, v[i][1] as f32]).collect() };
+    let desc: Vec<Desc> = ok.iter().map(|_| r.desc()).collect();
+    (f32s(&a), f32s(&b), desc)
+}
+
+#[test]
+fn vote_yaw_turns_the_vote_by_the_views_relative_yaw() {
+    let k = [[400.0, 0.0, 320.0], [0.0, 400.0, 180.0], [0.0, 0.0, 1.0]];
+    let mut cam = FloorCamera::new(k, vec![0.0; 5], 640);
+    cam.pitch_deg = 0.0; // level, as rendered: every point is above the horizon
+                         // the view: 8 cm from the map image's camera, turned 20 deg left
+    let (ka, kb, desc) = wall_pair([0.08, 0.03, 20f64.to_radians()]);
+    assert!(ka.len() >= 100, "{} points seen by both", ka.len());
+    assert_eq!(floor_relpose(&ka, &desc, &kb, &desc, &cam, 640, 0.8), None);
+    let db = OneImage {
+        pose: [1.0, 2.0, 0.3],
+        kp: ka,
+        desc: desc.clone(),
+    };
+    let views = vec![View::new(kb, desc, Rel::Heading(0.1))];
+    let mut p = PlaceParams::default();
+    let off = relocalise_views(&db, &views, &p, None, Some(&cam)).all_votes[0];
+    assert_eq!(
+        (off.x, off.y, off.theta),
+        (1.0, 2.0, navette_runtime::slam::wrap(0.3 - 0.1))
+    ); // as before
+    p.vote_yaw = true;
+    let on = relocalise_views(&db, &views, &p, None, Some(&cam)).all_votes[0];
+    assert_eq!((on.x, on.y), (1.0, 2.0)); // the place stays the image's
+    let want = 0.3 + 20f64.to_radians() - 0.1;
+    assert!(
+        (on.theta - want).to_degrees().abs() < 2.0,
+        "{} deg, want {}",
+        on.theta.to_degrees(),
+        want.to_degrees()
+    );
+    // without a camera (no intrinsics) the flag changes nothing
+    let none = relocalise_views(&db, &views, &p, None, None).all_votes[0];
+    assert_eq!(none.theta, off.theta);
+}

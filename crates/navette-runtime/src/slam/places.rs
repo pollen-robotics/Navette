@@ -70,6 +70,12 @@ pub struct PlaceParams {
     pub min_votes: usize,
     /// the best cluster must have MORE than this many times the votes of the next
     pub min_margin: f64,
+    /// relocalise_views, a vote whose floor relative pose does not solve (and with a camera): its heading takes
+    /// the yaw between the view and the map image (median azimuth difference of their fundamental-matrix
+    /// inliers, [`relative_yaw`]) instead of assuming the view looked where the image did. Microduck 2026-12-31:
+    /// floor_relpose never solved, and the views of a look matched images taken facing elsewhere, so their
+    /// votes' headings did not agree. false: as before.
+    pub vote_yaw: bool,
 }
 
 impl Default for PlaceParams {
@@ -83,6 +89,7 @@ impl Default for PlaceParams {
             cluster_deg: 25.0,
             min_votes: 4,
             min_margin: 2.0,
+            vote_yaw: false,
         }
     }
 }
@@ -940,9 +947,51 @@ pub fn floor_relpose(
     ))
 }
 
+/// Yaw (rad, left +) of camera 2 relative to camera 1 from the images alone: the median difference of the
+/// azimuths (atan of the undistorted x) of the RANSAC fundamental-matrix inliers of their ratio-test matches
+/// (as verify), or None (fewer than 8 matches, no F). A camera turned left by d sees a point further right, so
+/// azimuth_2 = azimuth_1 + d. The cameras are taken as level: a pitch / roll of a few degrees biases it little.
+pub fn relative_yaw(
+    kp1: &[Kp],
+    d1: &[Desc],
+    kp2: &[Kp],
+    d2: &[Desc],
+    p: &PlaceParams,
+    cam: &FloorCamera,
+    image_width: usize,
+) -> Option<f64> {
+    if d1.len() < 8 || d2.len() < 8 {
+        return None;
+    }
+    let good = ratio_matches(d1, d2, p.ratio);
+    if good.len() < 8 {
+        return None;
+    }
+    let a: Vec<[f32; 2]> = good.iter().map(|&(q, _)| kp1[q]).collect();
+    let b: Vec<[f32; 2]> = good.iter().map(|&(_, t)| kp2[t]).collect();
+    let (_, mask) = navette_vision::fundamental::find_fundamental_ransac(&a, &b, p.ransac_px, 0.99)?;
+    let keep = |v: &[[f32; 2]]| -> Vec<[f32; 2]> {
+        v.iter().zip(&mask).filter(|(_, &m)| m).map(|(x, _)| *x).collect()
+    };
+    let (n1, n2) = (
+        cam.undistort(&keep(&a), image_width),
+        cam.undistort(&keep(&b), image_width),
+    );
+    if n1.is_empty() {
+        return None;
+    }
+    let d: Vec<f64> = n1
+        .iter()
+        .zip(&n2)
+        .map(|(u, v)| v[0].atan() - u[0].atan())
+        .collect();
+    Some(median(&d))
+}
+
 /// The anchor pose of a look in the map frame (places.py `relocalise_views`; see its docstring), or not
 /// accepted. camera: a vote whose floor relative pose solves (>= camera.min_inliers) puts the camera there
-/// instead of at the keyframe's.
+/// instead of at the keyframe's; otherwise, with `p.vote_yaw`, the camera is the keyframe's turned by the
+/// views' relative yaw ([`relative_yaw`]).
 pub fn relocalise_views(
     db: &dyn VoteSource,
     views: &[View],
@@ -961,6 +1010,7 @@ pub fn relocalise_views(
         let [mut x, mut y, mut cam] = db.pose(e);
         if let Some(camera) = camera {
             let (ekp, edesc) = db.orb(e);
+            let mut solved = false;
             if let Some((fw, lf, yaw, ni)) = floor_relpose(ekp, edesc, kp, &v.desc, camera, 640, 0.8) {
                 if ni >= camera.min_inliers {
                     (x, y, cam) = (
@@ -968,6 +1018,13 @@ pub fn relocalise_views(
                         y + fw * cam.sin() + lf * cam.cos(),
                         cam + yaw,
                     );
+                    solved = true;
+                }
+            }
+            if !solved && p.vote_yaw {
+                // the view's camera = the image's, turned by their relative yaw (its place stays the image's)
+                if let Some(d) = relative_yaw(ekp, edesc, kp, &v.desc, p, camera, 640) {
+                    cam += d;
                 }
             }
         }

@@ -736,3 +736,21 @@ fn test_survey_is_optional_and_checked() {
         .0;
     assert!(e.contains("unknown ['map_movin']"), "{e}");
 }
+
+#[test]
+fn test_slam_vote_yaw_is_optional() {
+    // absent: false, as before, and left out of meta.json's dict
+    let cfg = config::load(robot_toml()).unwrap();
+    assert!(!cfg.slam.vote_yaw);
+    assert!(cfg.as_dict()["slam"].get("vote_yaw").is_none());
+    let text = std::fs::read_to_string(robot_toml()).unwrap();
+    let on = config::parse(
+        &text.replacen("[slam]\n", "[slam]\nvote_yaw = true\n", 1),
+        robot_toml(),
+    )
+    .unwrap();
+    assert!(on.slam.vote_yaw);
+    assert_eq!(on.as_dict()["slam"]["vote_yaw"], true);
+    let bad = text.replacen("[slam]\n", "[slam]\nvote_yaw = 1\n", 1);
+    assert!(config::parse(&bad, robot_toml()).is_err());
+}

@@ -2189,3 +2189,14 @@ fn test_the_loop_turns_after_a_start_sweep_not_accepted() {
     assert_eq!(calls, ["begin", "end", "resume", "end"]);
     assert!(turned.abs() > 60f64.to_radians(), "turned {turned}");
 }
+
+#[test]
+fn test_vote_yaw_reaches_the_relocalisers_params() {
+    let tmp = tmp_dir("vote_yaw");
+    let mut cfg = slam_cfg(&tmp);
+    let a = shadow(&cfg, "run1", quiet());
+    assert!(!a.with_core(|c| c.hooks.relocalisers.params.vote_yaw)); // absent: as before
+    cfg.slam.vote_yaw = true;
+    let b = shadow(&cfg, "run1", quiet());
+    assert!(b.with_core(|c| c.hooks.relocalisers.params.vote_yaw));
+}
